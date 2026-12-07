@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.0
 
 ### Changed
 
@@ -19,6 +19,8 @@
     `find-orphans`, `search-field` and `impact-analysis` are unchanged.
   - Library: `KnackSleuth.generate_app_summary` takes `include_system_connections`
     (default `False`); `knack_sleuth.system_fields` has the helpers.
+- Development dependencies filelock (4.3.3) and wcmatch (13.0) are upgraded past published
+  advisories that failed the weekly dependency audit. Neither is installed with the package.
 
 ## 0.12.0
 
