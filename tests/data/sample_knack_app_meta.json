@@ -6,7 +6,7 @@
       "key": "scene_46",
       "slug": "data-workflow"
     },
-    "id": "68e7c082cef9a2028d3e8d86",
+    "id": "000000000000000000000003",
     "slug": "sample-application",
     "distributions": [],
     "counts": {
@@ -12289,20 +12289,20 @@
       }
     ],
     "account": {
-      "id": "630fc930bf18df0021ec156c",
-      "slug": "dataworkflow",
-      "name": "dataworkflow",
+      "id": "000000000000000000000002",
+      "slug": "sample-account",
+      "name": "sample-account",
       "session": {
         "user": {
-          "id": "630fc930bf18df0021ec156b",
+          "id": "000000000000000000000001",
           "key": null,
           "application_ids": [],
-          "account_id": "630fc930bf18df0021ec156c",
-          "email": "davidwright@dataworkflow.org",
-          "first_name": "David",
-          "last_name": "Wright",
+          "account_id": "000000000000000000000002",
+          "email": "builder@sample-account.example",
+          "first_name": "Sample",
+          "last_name": "Builder",
           "avatar_uri": null,
-          "utility_key": "16619789282284lusdw",
+          "utility_key": "sample-utility-key",
           "admin": null,
           "beta_tester": false,
           "created_on": "2022-08-31T20:48:48.228Z",
@@ -12329,7 +12329,7 @@
           {
             "quantity": 1,
             "id": "corporate_241001_y",
-            "subscription_id": "sub_0LjKXmqxS4nR8nMVVrHtUWzB",
+            "subscription_id": "sub_sample",
             "type": "product"
           },
           {
@@ -12340,7 +12340,7 @@
           }
         ],
         "email": null,
-        "customer_id": "cus_MSF1dIqDtm8zmM",
+        "customer_id": "cus_sample",
         "custom_info": null,
         "overrides": {},
         "has_paid": true
@@ -12375,7 +12375,7 @@
         "ai_usage_limit": {
           "monthly": 400
         },
-        "subscription_id": "sub_0LjKXmqxS4nR8nMVVrHtUWzB",
+        "subscription_id": "sub_sample",
         "freeze_cost": 40
       },
       "plan_limits": {
@@ -12389,7 +12389,7 @@
           "monthly": 400
         }
       },
-      "user_id": "630fc930bf18df0021ec156b",
+      "user_id": "000000000000000000000001",
       "counts": {
         "builders": 5
       },
