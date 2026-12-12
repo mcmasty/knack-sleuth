@@ -126,7 +126,7 @@ def _from_cache(app_id: str, parse: Callable[[dict], T]) -> T | None:
         return None
     cache_path, cache_age_hours = cached
     try:
-        with cache_path.open() as f:
+        with cache_path.open(encoding="utf-8") as f:
             result = parse(json.load(f))
     except Exception:
         # Corrupt/unreadable cache: the caller falls through to an API fetch.

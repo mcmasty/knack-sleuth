@@ -139,7 +139,7 @@ def write_cache(app_id: str, data: dict) -> Path:
     """Write raw metadata to a timestamped file in the cache directory."""
     timestamp = datetime.now().strftime("%Y%m%d%H%M")
     cache_path = get_cache_dir() / f"{app_id}_app_metadata_{timestamp}.json"
-    with cache_path.open("w") as f:
+    with cache_path.open("w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     return cache_path
 
@@ -194,7 +194,8 @@ def load_app_metadata(
         if not file_path.exists():
             raise FileNotFoundError(f"File not found: {file_path}")
 
-        with file_path.open() as f:
+        # JSON is UTF-8 whatever the locale says.
+        with file_path.open(encoding="utf-8") as f:
             data = json.load(f)
         return KnackAppMetadata(**data)
 
@@ -212,7 +213,7 @@ def load_app_metadata(
         if cached:
             cache_path, _ = cached
             try:
-                with cache_path.open() as f:
+                with cache_path.open(encoding="utf-8") as f:
                     data = json.load(f)
                 return KnackAppMetadata(**data)
             except Exception:  # noqa: S110

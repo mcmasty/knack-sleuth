@@ -113,6 +113,116 @@ for scene in app.scenes:
         print(f"  View: {view.name} ({view.type})")
 ```
 
+### Field classification
+
+`KnackField` answers the questions a caller would otherwise answer with its own table of
+Knack field types:
+
+```python
+for obj in app.objects:
+    for field in obj.fields:
+        if field.is_read_only:       # a record write cannot set it
+            continue
+        if field.is_connection:
+            print(field.key, "->", field.target_object, "many" if field.has_many else "one")
+        elif field.options:          # choices of a multiple choice field, in Knack's order
+            print(field.key, field.options)
+```
+
+| Property | True or set when |
+|---|---|
+| `is_computed` | The type is in `COMPUTED_FIELD_TYPES`: `concatenation` (a text formula), `equation`, `count`, `sum`, `min`, `max`, `average`. |
+| `is_read_only` | The type is in `READ_ONLY_FIELD_TYPES`: the computed types and `auto_increment`. |
+| `is_connection` | The type is `connection`. |
+| `target_object` | The key of the object a connection points at; `None` for other fields, and for a connection with no relationship in the metadata. |
+| `has_many` | One record of the field's own object can hold several connected records (the relationship's `has` side). Any value but `one` counts as many. |
+| `is_multi_choice` | A `multiple_choice` field takes several choices: its layout is `multi` or `checkboxes`. A `single` or `radios` layout takes one. |
+| `options` | The choices of a `multiple_choice` field, as text; an empty list otherwise. |
+
+Knack's field documentation says formula and auto increment fields are read-only and that
+a text formula's value cannot be edited. It does not say so of equations in as many words;
+`equation` is listed because its value is worked out the same way. These are properties,
+not model fields, so `model_dump()` and the JSON schema are unchanged.
+
+`immutable` is not one of these, and it does not mean read-only. Knack sets it on fields
+it will not let the builder delete, such as an account's email and password, which a
+record write can set.
+
+## Snapshots for a repository
+
+A raw export carries the account that owns the app (the builder user's email address and
+utility key, billing, storage buckets) and the body, sender and addresses of every email
+rule. `trim_metadata` keeps the structure and drops the rest. `dump_snapshot` writes it
+with sorted keys and as ASCII, so the same metadata always gives the same text.
+
+```python
+from pathlib import Path
+
+from knack_sleuth import dump_snapshot, load_app_metadata, trim_metadata
+
+raw = ...  # the raw export as a dict: a saved file, or the metadata endpoint's JSON
+Path("knack_snapshot.json").write_text(dump_snapshot(trim_metadata(raw)), encoding="utf-8")
+
+metadata = load_app_metadata(file_path=Path("knack_snapshot.json"))
+```
+
+What trimming does:
+
+- **Application level.** It works from a list of keys to keep, so a block Knack adds later
+  is dropped too. Of the account and settings blocks only the account's slug and the app's
+  time zone (`settings.timezone`) stay.
+- **Email rules.** Inside a rule's `email` payload the subject and the keys that say who
+  receives the message are kept. Every other piece of text, the body and the sender's name
+  among them, becomes `[trimmed]` followed by the field references it made. A key the
+  trimmer does not know is treated as text, so an unfamiliar shape is trimmed, not kept.
+- **Addresses.** An email address keeps only its domain (`***@example.org`), wherever it
+  is in objects and scenes.
+- **The copy.** The result shares nothing with the input.
+
+Other text written in the builder stays, so read a snapshot before you publish it.
+
+Every analysis finds the same things in a trimmed snapshot. Sorted keys change the order
+of some outputs: the usages inside one view can be listed in a different order (impact
+analysis, `search_field`, `search_object`), and the YAML database schema prints each
+field's format with sorted keys.
+
+`trim_metadata(raw, counts=False)` leaves the record counts out. They change whenever a
+record is added, so a snapshot committed on a schedule changes with them. Without them the
+reports show every object as empty.
+
+`trim_metadata(raw, objects_only=True)` gives the data model alone: objects, fields and
+connections, by a list of keys to keep (`OBJECTS_ONLY_OBJECT_KEYS` and
+`OBJECTS_ONLY_FIELD_KEYS` in `knack_sleuth.snapshot`). Scenes, record counts, tasks, field
+rules and validation go, as do the default values in a field's format; the rest of a
+format stays. It loads as `KnackAppMetadata` and its fields classify the same. The usage
+analyses have no page or view to look in, so they report most fields as unused. It raises
+`ValueError` for metadata whose objects or fields are not lists, because passing such a
+part through would leave untrimmed content in the file.
+
+The CLI forms are `download-metadata snapshot.json --trim`, `--no-counts` and
+`--objects-only`.
+
+## Rules and diffs
+
+`collect_rules(metadata, object_key=..., view_key=...)` returns a `RulesReport`: per view,
+the form submit rules (emails, record rules, submit rules, display rules) and action link
+rules, plus page rules, an object's scheduled tasks and its conditional field rules. It
+is a report for a reader: values are rendered (`(blank)`, role names) and addresses are
+masked.
+
+To run a rule, read the stored form from the models. Knack keeps each kind in its own
+place:
+
+| Rule | Where it is stored |
+|---|---|
+| Form submit rules | `view.model_extra["rules"]`, under `emails`, `records`, `submits` and `fields` |
+| Action link rules | `action_rules` on a link column of a table or details view. A column can hold groups of columns, so walk the view's `columns` to find them. |
+| Page rules | `scene.model_extra["rules"]` |
+| Scheduled tasks | `obj.tasks` |
+| Conditional field rules | `field.rules` |
+
+`diff_applications(old.application, new.application)` compares two snapshots by key.
+
 ## Using KnackSleuth for Search
 
 After loading metadata, use `KnackSleuth` to search for usages:
@@ -282,6 +392,12 @@ except httpx.HTTPStatusError as e:
 except httpx.RequestError as e:
     print(f"Network error: {e}")
 ```
+
+## Typing
+
+The package ships a `py.typed` marker, so a type checker in your project reads its
+annotations. The names in `knack_sleuth.__all__` are the ones meant for import from
+`knack_sleuth` itself.
 
 ## CLI vs Library Usage
 

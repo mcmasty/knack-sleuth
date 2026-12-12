@@ -67,7 +67,7 @@ All six discovery/search commands support `--format rich|json`; use `--format js
 
 ### Utility
 
-- `download-metadata` — Download and save Knack app metadata to a local JSON file (the output path is a positional argument).
+- `download-metadata` — Download and save Knack app metadata to a local JSON file (the output path is a positional argument). The raw file holds the account owner's email address, billing details and the body and addresses of every email rule; add `--trim` for a file that will be committed or shared. Do not analyse a file made with `--objects-only`: it has no pages or views, so most fields in it look unused.
 - `cache` — Manage the local metadata cache: `cache list`, `cache clear [--app-id ID]`, `cache dir`.
 
 ## Behaviour lives in view rules
