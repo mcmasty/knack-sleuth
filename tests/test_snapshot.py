@@ -561,6 +561,41 @@ class TestDownloadMetadataTrim:
         assert "Objects: 19 | Scenes: 65" in result.stdout
         assert "Contents: trimmed (structure only)" in result.stdout
 
+    @pytest.fixture
+    def cwd(self, tmp_path, monkeypatch):
+        """An empty working directory, where default filenames land."""
+        work = tmp_path / "work"
+        work.mkdir()
+        monkeypatch.chdir(work)
+        return work
+
+    @pytest.mark.parametrize(
+        ("flags", "name"),
+        [
+            ([], "abc_metadata.json"),
+            (["--trim"], "abc_snapshot.json"),
+            (["--no-counts"], "abc_snapshot.json"),
+            (["--objects-only"], "abc_model.json"),
+            (["--trim", "--objects-only"], "abc_model.json"),
+        ],
+    )
+    def test_each_kind_has_its_own_default_filename(self, env, api, cwd, flags, name):
+        tmp_path = cwd
+        result = runner.invoke(
+            cli, ["download-metadata", "--app-id", "abc", *flags], env=env
+        )
+        assert result.exit_code == 0, result.output
+        assert [p.name for p in tmp_path.glob("abc_*.json")] == [name]
+
+    def test_a_plain_download_leaves_a_trimmed_file_alone(self, env, api, cwd):
+        tmp_path = cwd
+        for flags in (["--trim"], []):
+            runner.invoke(
+                cli, ["download-metadata", "--app-id", "abc", *flags], env=env
+            )
+        assert "utility_key" not in (tmp_path / "abc_snapshot.json").read_text()
+        assert "utility_key" in (tmp_path / "abc_metadata.json").read_text()
+
     def test_no_counts_implies_trim(self, env, api, tmp_path, sample_metadata_dict):
         out = tmp_path / "snapshot.json"
         result = runner.invoke(
