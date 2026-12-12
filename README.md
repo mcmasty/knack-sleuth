@@ -384,7 +384,8 @@ dead field or object looking alive. The reference is still reported by `search-f
 Download and save your Knack application metadata to a local file:
 
 ```bash
-# Download with default filename ({APP_ID}_metadata.json)
+# Download with default filename ({APP_ID}_metadata.json; a trimmed file is
+# {APP_ID}_snapshot.json and an objects-only file is {APP_ID}_model.json)
 knack-sleuth download-metadata
 
 # Specify custom filename

@@ -30,7 +30,9 @@
   model and report most fields as unused. It refuses metadata whose objects or fields are
   not lists.
 - `download-metadata` now prints which kind of file it wrote: raw export, trimmed or
-  objects only.
+  objects only. Each kind has its own default filename (`{APP_ID}_metadata.json`,
+  `{APP_ID}_snapshot.json`, `{APP_ID}_model.json`), so a plain download cannot overwrite a
+  trimmed file with the raw export.
 - Library: `trim_metadata` and `dump_snapshot` do the same from Python, with
   `trim_metadata(data, counts=False)` and `trim_metadata(data, objects_only=True)`.
 - Library: `KnackField` gains the properties `is_computed`, `is_read_only`,

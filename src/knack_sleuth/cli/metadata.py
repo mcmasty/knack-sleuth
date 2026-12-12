@@ -62,7 +62,11 @@ def _contents(trim: bool, objects_only: bool, counts: bool) -> str:
 def download_metadata(
     output_file: Annotated[
         Path | None,
-        typer.Argument(help="Output file path (default: {APP_ID}_metadata.json)"),
+        typer.Argument(
+            help="Output file path (default: {APP_ID}_metadata.json, or "
+            "{APP_ID}_snapshot.json with --trim, or {APP_ID}_model.json with "
+            "--objects-only)"
+        ),
     ] = None,
     app_id: AppId = None,
     refresh: Refresh = False,
@@ -157,14 +161,17 @@ def download_metadata(
         knack-sleuth download-metadata model.json --objects-only   # Data model only
     """
     final_app_id = require_app_id(app_id)
-    output_file = output_file or Path(f"{final_app_id}_metadata.json")
+    trim = trim or objects_only or no_counts
+    # Each kind of file has its own default name, so a plain download cannot
+    # overwrite a trimmed file that is in a repository with the raw export.
+    kind = "model" if objects_only else "snapshot" if trim else "metadata"
+    output_file = output_file or Path(f"{final_app_id}_{kind}.json")
 
     # Same cache-then-API path as every other command, so a download also
     # refreshes the cache. Without a trim option the raw dict is saved as it
     # came, without validation.
     data = load_by_app_id(final_app_id, refresh, dict)
 
-    trim = trim or objects_only or no_counts
     if trim:
         try:
             data = trim_metadata(data, objects_only=objects_only, counts=not no_counts)
