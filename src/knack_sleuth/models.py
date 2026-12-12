@@ -39,6 +39,23 @@ class _KnackModel(BaseModel):
 # Field Models
 # ============================================================================
 
+# Field types whose value Knack works out from other fields: the formulas
+# (sum, min, max, average, count), the equation, and the text formula, which
+# the metadata calls a concatenation.
+COMPUTED_FIELD_TYPES = frozenset(
+    {"concatenation", "equation", "count", "sum", "min", "max", "average"}
+)
+
+# Field types a record write cannot set. Knack's field documentation calls
+# formula and auto increment fields read-only and says a text formula's value
+# cannot be edited. It does not say so of equations in as many words; they
+# are here because their value is likewise worked out, not stored.
+READ_ONLY_FIELD_TYPES = COMPUTED_FIELD_TYPES | {"auto_increment"}
+
+# The layouts of a multiple choice field that take several choices. The
+# other two, "single" (a dropdown) and "radios", take one.
+MULTI_CHOICE_LAYOUTS = frozenset({"multi", "checkboxes"})
+
 
 class FieldFormat(_KnackModel):
     """Format configuration for a field."""
@@ -86,6 +103,77 @@ class KnackField(_KnackModel):
         if v == "":
             return None
         return v
+
+    @property
+    def is_computed(self) -> bool:
+        """Whether Knack works this value out (see ``COMPUTED_FIELD_TYPES``)."""
+        return self.type in COMPUTED_FIELD_TYPES
+
+    @property
+    def is_read_only(self) -> bool:
+        """Whether a record write cannot set this value: a computed field or
+        an auto increment (see ``READ_ONLY_FIELD_TYPES``)."""
+        return self.type in READ_ONLY_FIELD_TYPES
+
+    @property
+    def is_connection(self) -> bool:
+        """Whether this field links records to another object."""
+        return self.type == "connection"
+
+    @property
+    def target_object(self) -> str | None:
+        """Key of the object a connection field points at.
+
+        None for any other field, and for a connection whose metadata gives
+        no relationship.
+        """
+        if not self.is_connection or self.relationship is None:
+            return None
+        return self.relationship.object
+
+    @property
+    def has_many(self) -> bool:
+        """Whether one record can hold several connected records.
+
+        This is the relationship's ``has`` side: how many records of the
+        target object each record of this field's object holds. As in
+        ``Connection.relationship_type``, any value but "one" counts as many.
+        False for a field that is not a connection or has no relationship.
+        """
+        if not self.is_connection or self.relationship is None:
+            return False
+        return self.relationship.has != "one"
+
+    @property
+    def is_multi_choice(self) -> bool:
+        """Whether a multiple choice field takes several choices at once.
+
+        Despite the type's name, most take one: only the "multi" dropdown
+        and "checkboxes" layouts hold a list.
+        """
+        if self.type != "multiple_choice" or self.format is None:
+            return False
+        layout = (self.format.model_extra or {}).get("type")
+        return isinstance(layout, str) and layout in MULTI_CHOICE_LAYOUTS
+
+    @property
+    def options(self) -> list[str]:
+        """The choices of a multiple choice field, in Knack's order.
+
+        A choice stored as a number is given as text, which is how Knack
+        stores the chosen value. Empty for every other type and for a field
+        with no choices.
+        """
+        if self.type != "multiple_choice" or self.format is None:
+            return []
+        options = (self.format.model_extra or {}).get("options")
+        if not isinstance(options, list):
+            return []
+        return [
+            str(option)
+            for option in options
+            if isinstance(option, str | int | float) and not isinstance(option, bool)
+        ]
 
 
 # ============================================================================

@@ -1558,13 +1558,7 @@ class KnackSleuth:
         for obj in self.app.objects:
             has_formula = False
             for field in obj.fields:
-                if field.type in [
-                    "equation",
-                    "concatenation",
-                    "count",
-                    "sum",
-                    "average",
-                ]:
+                if field.is_computed:
                     total_formula_fields += 1
                     has_formula = True
             if has_formula:

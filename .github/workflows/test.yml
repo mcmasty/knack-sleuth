@@ -114,3 +114,6 @@ jobs:
           run knack-sleuth --help > /dev/null
           run knack-sleuth install-skill --target skill
           grep -q "knack-sleuth-version: " skill/SKILL.md
+          # A type checker in another project only reads the annotations if
+          # the installed package carries the marker.
+          run python -c "from importlib.resources import files; import knack_sleuth; assert files(knack_sleuth).joinpath('py.typed').is_file()"

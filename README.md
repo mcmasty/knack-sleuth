@@ -392,7 +392,59 @@ knack-sleuth download-metadata my_app_backup.json
 
 # Force fresh download (ignore cache)
 knack-sleuth download-metadata --refresh
+
+# For a file you commit or share: structure only, sorted keys
+knack-sleuth download-metadata snapshot.json --trim
 ```
+
+The raw export holds more than the app's structure. It carries the account that owns the
+app: the builder user's email address and utility key, billing status, plan limits and
+storage buckets. Every email rule carries its body, its sender and any address typed into
+it. `--trim` leaves that out:
+
+- It keeps the application's id, name, slug, description, home scene, objects, scenes and
+  record counts. Of the account and settings blocks it keeps only the account slug, which
+  builder links need, and the app's time zone. Every other block is dropped, including any
+  that Knack adds later.
+- In each email rule it replaces the body and the sender's name with the field references
+  they made. The subject stays.
+- An email address keeps only its domain, wherever it is in the app: in a rule, in a
+  rule's condition, or in the text of a view.
+- It writes the keys sorted and the text as ASCII, so the same metadata always gives the
+  same file, and the file reads the same on any system.
+
+Record counts are metadata too, and they change whenever a record is added. For a file
+that is committed on a schedule and should change only when the structure does, use
+`--no-counts`. The reports then show every object as empty.
+
+```bash
+knack-sleuth download-metadata snapshot.json --no-counts
+```
+
+Every command finds the same things in a trimmed file. Because the keys are sorted, the
+usages inside one view can come out in a different order (`impact-analysis`,
+`search-field`, `search-object`), and `export-db-schema --format yaml` prints each field's
+format with sorted keys.
+
+`--objects-only` trims further, to the data model alone, for a tool that needs the schema
+and nothing about pages:
+
+```bash
+knack-sleuth download-metadata model.json --objects-only
+```
+
+It keeps objects, fields and connections, and drops scenes, record counts, tasks, field
+rules and validation, and the default values in a field's format. The rest of a format
+stays, including what a formula counts or adds up. The file has no pages or views, so the
+commands that look for usage (`find-orphans`, `search-field`, `impact-analysis`,
+`show-rules`) see only the data model and report most fields as unused; point those at a
+`--trim` file. It refuses metadata whose objects or fields are not lists.
+
+The command prints which kind of file it wrote (`Contents: raw export`, `trimmed` or
+`objects only`).
+
+Trimming is not a review. Email subjects, rich text views and form instructions are kept
+as written, apart from addresses, so read a snapshot before you publish it.
 
 This is useful for:
 - Creating backups of your app structure

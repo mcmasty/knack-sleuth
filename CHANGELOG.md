@@ -1,5 +1,56 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `download-metadata --trim` saves a snapshot meant for a repository. The raw export
+  carries the account that owns the app (the builder user's email address and utility key,
+  billing status, plan limits and storage buckets) and the body, sender and addresses of
+  every email rule.
+  - `--trim` keeps the application's id, name, slug, description, home scene, objects,
+    scenes and record counts, plus the account slug and the app's time zone. It works from
+    a list of keys to keep, so a block Knack adds later is dropped too.
+  - In each email rule the body and the sender's name are replaced by the field references
+    they made. The subject stays. A key the trimmer does not know is treated as text, so
+    an unfamiliar shape is trimmed, not kept.
+  - An email address keeps only its domain, wherever it is in objects and scenes.
+  - Keys are written sorted and the text is ASCII, so the same metadata always gives the
+    same file on any system.
+  - Every command finds the same things in a trimmed file. Sorted keys change the order of
+    some outputs: the usages inside one view (`impact-analysis`, `search-field`,
+    `search-object`), and each field's format in `export-db-schema --format yaml`.
+- `download-metadata --no-counts` trims and also leaves out the record counts, which
+  change whenever a record is added. It is for a file committed on a schedule. The reports
+  then show every object as empty.
+- `download-metadata --objects-only` trims further, to the data model alone: objects,
+  fields and connections. It drops scenes, record counts, tasks, field rules and
+  validation, and the default values in a field's format. It is for a tool that reads the
+  schema. With no pages in the file, the commands that look for usage see only the data
+  model and report most fields as unused. It refuses metadata whose objects or fields are
+  not lists.
+- `download-metadata` now prints which kind of file it wrote: raw export, trimmed or
+  objects only.
+- Library: `trim_metadata` and `dump_snapshot` do the same from Python, with
+  `trim_metadata(data, counts=False)` and `trim_metadata(data, objects_only=True)`.
+- Library: `KnackField` gains the properties `is_computed`, `is_read_only`,
+  `is_connection`, `target_object`, `has_many`, `is_multi_choice` and `options`.
+  `COMPUTED_FIELD_TYPES` lists the formula and equation types, and `READ_ONLY_FIELD_TYPES`
+  adds `auto_increment`. They are not model fields, so `model_dump()` and `export-schema`
+  are unchanged.
+- Library: `collect_rules`, `RulesReport` and `diff_applications` are exported from
+  `knack_sleuth`. The package now ships a `py.typed` marker.
+
+### Fixed
+
+- A metadata file is now read as UTF-8, whatever the system's default encoding. A file
+  saved by another tool with the characters themselves, such as an accented field name,
+  loaded with the wrong characters on Windows, or failed to load. The cache is read and
+  written the same way.
+- `app-summary` did not count `min` and `max` fields as formula fields. It now counts
+  every type in `COMPUTED_FIELD_TYPES`, so `total_formula_fields` and
+  `objects_with_formulas` rise for an app that has them.
+
 ## 0.13.0
 
 ### Changed

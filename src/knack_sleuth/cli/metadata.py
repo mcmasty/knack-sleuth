@@ -10,6 +10,7 @@ from rich.markup import escape
 from rich.panel import Panel
 
 from knack_sleuth.diff import diff_applications, diff_to_markdown
+from knack_sleuth.snapshot import dump_snapshot, trim_metadata
 
 from ._common import (
     cli,
@@ -28,12 +29,13 @@ from ._options import AppId, Refresh
 # --- download-metadata --------------------------------------------------------
 
 
-def _print_saved(output_file: Path, data: dict) -> None:
+def _print_saved(output_file: Path, data: dict, contents: str) -> None:
     application = data.get("application", {})
     console.print()
     console.print(
         f"[green]✓[/green] Metadata saved to [bold]{escape(str(output_file))}[/bold]"
     )
+    console.print(f"[dim]  Contents: {contents}[/dim]")
     console.print(f"[dim]  File size: {file_size_kb(output_file)}[/dim]")
     console.print(
         f"[dim]  App: {escape(str(application.get('name', 'Unknown')))}[/dim]"
@@ -45,6 +47,17 @@ def _print_saved(output_file: Path, data: dict) -> None:
     console.print()
 
 
+def _contents(trim: bool, objects_only: bool, counts: bool) -> str:
+    """One line that says which kind of file was written."""
+    if objects_only:
+        return "objects only (data model; no pages, rules or record counts)"
+    if not trim:
+        return "raw export (includes the account block and email rule content)"
+    if counts:
+        return "trimmed (structure only)"
+    return "trimmed (structure only, no record counts)"
+
+
 @cli.command(name="download-metadata")
 def download_metadata(
     output_file: Annotated[
@@ -53,6 +66,33 @@ def download_metadata(
     ] = None,
     app_id: AppId = None,
     refresh: Refresh = False,
+    trim: Annotated[
+        bool,
+        typer.Option(
+            "--trim",
+            help="Save only the app's structure, with sorted keys. Of the "
+            "account and settings it keeps only the account slug and the time "
+            "zone. Email rules lose their body and sender, and every address "
+            "keeps only its domain.",
+        ),
+    ] = False,
+    objects_only: Annotated[
+        bool,
+        typer.Option(
+            "--objects-only",
+            help="Trim further, to the data model alone: objects, fields and "
+            "connections. No pages, views, tasks, rules or record counts. "
+            "Implies --trim.",
+        ),
+    ] = False,
+    no_counts: Annotated[
+        bool,
+        typer.Option(
+            "--no-counts",
+            help="Trim, and leave out the record counts, which change whenever "
+            "a record is added. Implies --trim.",
+        ),
+    ] = False,
 ):
     """
     Download and save Knack application metadata to a local file.
@@ -72,6 +112,36 @@ def download_metadata(
     The file will be saved as formatted JSON (indented) for easy reading.
 
 
+    The raw export also holds the account that owns the app: the builder
+    user's email address and utility key, billing status and storage buckets.
+    Every email rule carries its body, its sender and its addresses.
+
+
+    Use --trim for a file you mean to commit or share. It keeps the app's
+    structure, and of the account and settings only the account slug and the
+    time zone. In an email rule the body and the sender's name are replaced
+    by the field references they made. Every address, wherever it is, keeps
+    only its domain. Email subjects and other text written in the builder
+    stay, so read the file before you publish it.
+
+
+    A trimmed file has sorted keys, so the same metadata always gives the
+    same file. Record counts are metadata too: add --no-counts if the file is
+    committed on a schedule and should change only when the structure does.
+
+
+    Every command finds the same things in a trimmed file. Because the keys
+    are sorted, the usages inside one view can be listed in a different order
+    (impact-analysis, search-field, search-object), and export-db-schema
+    --format yaml prints each field's format with sorted keys.
+
+
+    --objects-only gives a smaller file for a tool that needs only the data
+    model. It has no pages or views, so the commands that look for usage
+    (find-orphans, search-field, impact-analysis, show-rules) see only the
+    data model and report most fields as unused.
+
+
     Examples:
 
         knack-sleuth download-metadata                    # Uses default filename
@@ -79,18 +149,39 @@ def download_metadata(
         knack-sleuth download-metadata my_backup.json     # Custom filename
 
         knack-sleuth download-metadata --refresh          # Force fresh download
+
+        knack-sleuth download-metadata snapshot.json --trim   # For a file you commit
+
+        knack-sleuth download-metadata snapshot.json --no-counts   # ...on a schedule
+
+        knack-sleuth download-metadata model.json --objects-only   # Data model only
     """
     final_app_id = require_app_id(app_id)
     output_file = output_file or Path(f"{final_app_id}_metadata.json")
 
     # Same cache-then-API path as every other command, so a download also
-    # refreshes the cache. The raw dict is saved as-is, without validation.
+    # refreshes the cache. Without a trim option the raw dict is saved as it
+    # came, without validation.
     data = load_by_app_id(final_app_id, refresh, dict)
 
+    trim = trim or objects_only or no_counts
+    if trim:
+        try:
+            data = trim_metadata(data, objects_only=objects_only, counts=not no_counts)
+        except ValueError as e:
+            hint = "" if refresh else " If a cached copy is at fault, add --refresh."
+            fail(f"{e}.{hint}")
+
     with exit_on_error("Failed to save file: "):
-        with output_file.open("w") as f:
-            json.dump(data, f, indent=2)
-        _print_saved(output_file, data)
+        if trim:
+            # Build the text first, so a failure cannot leave an empty file.
+            text = dump_snapshot(data)
+            with output_file.open("w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        else:
+            with output_file.open("w") as f:
+                json.dump(data, f, indent=2)
+        _print_saved(output_file, data, _contents(trim, objects_only, not no_counts))
 
 
 # --- diff ---------------------------------------------------------------------
