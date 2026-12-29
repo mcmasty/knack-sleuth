@@ -74,7 +74,9 @@ def get_cache_dir() -> Path:
 
 def find_cache_files(app_id: str | None = None) -> list[Path]:
     """All cache files (optionally for one app), newest first."""
-    pattern = f"{app_id or '*'}_app_metadata_*.json"
+    # None alone means every app: an empty ID must not match another app's cache.
+    owner = "*" if app_id is None else app_id
+    pattern = f"{owner}_app_metadata_*.json"
     return sorted(get_cache_dir().glob(pattern), reverse=True)
 
 

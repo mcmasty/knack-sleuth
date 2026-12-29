@@ -7,7 +7,13 @@ import time
 import httpx
 import pytest
 
-from knack_sleuth.core import builder_url, get_cache_dir, load_app_metadata
+from knack_sleuth.core import (
+    builder_url,
+    find_cache_files,
+    find_valid_cache,
+    get_cache_dir,
+    load_app_metadata,
+)
 from knack_sleuth.models import KnackAppMetadata, KnackField
 
 
@@ -61,6 +67,15 @@ class TestCacheDirectory:
         resolved = get_cache_dir()
         assert resolved == tmp_path / "xdg" / "knack-sleuth"
         assert resolved.is_dir()  # created on demand
+
+
+def test_an_empty_app_id_matches_no_cache(cache_dir):
+    cached = cache_dir / "app_1_app_metadata_202601010000.json"
+    cached.write_text("{}")
+
+    assert find_valid_cache("") is None
+    assert find_cache_files("") == []
+    assert find_cache_files("app_1") == find_cache_files() == [cached]
 
 
 class TestNoCacheParameter:
