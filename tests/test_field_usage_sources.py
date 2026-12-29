@@ -261,3 +261,55 @@ def test_a_repeated_view_reference_is_reported_once():
         if usage.details.get("view_key") == "view_99"
     ]
     assert paths == ["description"]
+
+
+def _fields_app(*fields: dict) -> KnackSleuth:
+    app = {
+        **{key: APP[key] for key in ("name", "slug", "id", "home_scene")},
+        "objects": [{"key": "object_1", "name": "Things", "fields": list(fields)}],
+    }
+    return KnackSleuth(KnackAppMetadata(application=app))
+
+
+def test_editing_an_equation_list_does_not_change_the_next_search():
+    sleuth = _fields_app(
+        {"key": "field_1", "name": "A", "type": "number"},
+        {
+            "key": "field_2",
+            "name": "B",
+            "type": "equation",
+            "format": {"equation": ["{field_1}", "+1"]},
+        },
+    )
+
+    sleuth.search_field("field_1")[0].details["equation"].clear()
+
+    assert sleuth.search_field("field_1")[0].details["equation"] == ["{field_1}", "+1"]
+
+
+def test_an_equation_can_name_a_key_that_is_not_numbered():
+    sleuth = _fields_app(
+        {"key": "field_custom", "name": "A", "type": "number"},
+        {
+            "key": "field_2",
+            "name": "B",
+            "type": "equation",
+            "format": {"equation": "{field_custom}+1"},
+        },
+    )
+
+    assert [u.location_type for u in sleuth.search_field("field_custom")] == [
+        "field_equation"
+    ]
+
+
+def test_references_that_report_the_same_path_count_once():
+    rule = {"criteria.field": "field_1", "criteria": {"field": "field_1"}}
+    sleuth = _fields_app(
+        {"key": "field_1", "name": "A", "type": "number"},
+        {"key": "field_2", "name": "B", "type": "number", "rules": [rule]},
+    )
+
+    assert [u.details["reference_path"] for u in sleuth.search_field("field_1")] == [
+        "rules.0.criteria.field"
+    ]

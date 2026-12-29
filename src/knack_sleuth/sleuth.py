@@ -3,6 +3,7 @@
 import re
 from collections import defaultdict
 from collections.abc import Iterator
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Any, Literal, NamedTuple
@@ -111,7 +112,8 @@ class StaleViewRuleReference:
 
 FIELD_KEY_PATTERN = re.compile(r"(?<![A-Za-z0-9_])(field_\d+)(?![A-Za-z0-9_])")
 # A whole merge tag, as equations write one: "{field_4}", not "{field_4.field_9}".
-_BRACED_KEY = re.compile(r"\{(field_\d+)\}")
+# Any text counts, not only field_N: the lookup is by the app's declared keys.
+_BRACED_KEY = re.compile(r"\{([^{}]+)\}")
 
 
 def _iter_rule_view_keys(
@@ -340,8 +342,13 @@ def _cohesion(internal: int, total: int) -> str:
 
 
 def _copies(usages: list[Usage]) -> Iterator[Usage]:
+    """Copies that share nothing mutable: an equation can be stored as a list."""
     for usage in usages:
-        yield replace(usage, details=dict(usage.details))
+        details = {
+            key: deepcopy(value) if isinstance(value, dict | list) else value
+            for key, value in usage.details.items()
+        }
+        yield replace(usage, details=details)
 
 
 class _ReferenceOwner(NamedTuple):
@@ -418,15 +425,17 @@ class KnackSleuth:
     @cached_property
     def metadata_field_references(self) -> dict[str, list[Usage]]:
         """Field references that live outside views, by field key, once per
-        owner and path."""
+        reported path."""
         index: dict[str, list[Usage]] = {}
-        seen: set[tuple[str, str, str, tuple[str, ...]]] = set()
+        seen: set[tuple[str, str, str, str]] = set()
         for owner, field_key, path in self._metadata_references():
-            reference = (field_key, owner.location_type, owner.where, path)
+            # The path as reported: a "criteria.field" key and a "field" nested
+            # in "criteria" read the same, and count once.
+            reference_path = ".".join(path)
+            reference = (field_key, owner.location_type, owner.where, reference_path)
             if field_key not in self.field_to_object or reference in seen:
                 continue
             seen.add(reference)
-            reference_path = ".".join(path)
             index.setdefault(field_key, []).append(
                 Usage(
                     location_type=owner.location_type,
