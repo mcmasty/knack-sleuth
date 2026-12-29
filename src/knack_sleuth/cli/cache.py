@@ -1,7 +1,6 @@
 """`knack-sleuth cache ...`: inspect and manage the local metadata cache."""
 
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -10,18 +9,12 @@ from rich.table import Table
 from rich.text import Text
 
 from knack_sleuth.config import Settings
-from knack_sleuth.core import get_cache_dir
+from knack_sleuth.core import find_cache_files, get_cache_dir
 
 from ._common import cli, console
 
 cache_app = typer.Typer(help="Inspect and manage the local metadata cache.")
 cli.add_typer(cache_app, name="cache")
-
-
-def _cache_files(app_id: str | None = None) -> list[Path]:
-    """All cache files (optionally for one app), newest first."""
-    pattern = f"{app_id}_app_metadata_*.json" if app_id else "*_app_metadata_*.json"
-    return sorted(get_cache_dir().glob(pattern), reverse=True)
 
 
 @cache_app.command("dir")
@@ -39,7 +32,7 @@ def cache_list(
 ):
     """List cached metadata files with age, size, and freshness."""
 
-    files = _cache_files(app_id)
+    files = find_cache_files(app_id)
     if not files:
         console.print(f"[dim]No cache files in {escape(str(get_cache_dir()))}[/dim]")
         return
@@ -82,7 +75,7 @@ def cache_clear(
     ] = None,
 ):
     """Delete cached metadata files (all apps, or one with --app-id)."""
-    files = _cache_files(app_id)
+    files = find_cache_files(app_id)
     if not files:
         console.print(
             f"[dim]No cache files to delete in {escape(str(get_cache_dir()))}[/dim]"

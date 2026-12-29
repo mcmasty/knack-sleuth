@@ -4,6 +4,7 @@ This module provides functions to export the actual database structure described
 a Knack application into various schema formats (JSON Schema, DBML, YAML, Mermaid).
 """
 
+import html
 import re
 import unicodedata
 from collections import deque
@@ -48,78 +49,51 @@ def _should_include_field(field: KnackField, obj: KnackObject, detail: str) -> b
     return True
 
 
-def _get_field_sql_type(field: KnackField) -> str:
-    """Map Knack field types to SQL data types."""
-    type_mapping = {
-        "short_text": "VARCHAR(255)",
-        "paragraph_text": "TEXT",
-        "rich_text": "TEXT",
-        "multiple_choice": "VARCHAR(255)",
-        "number": "DECIMAL",
-        "currency": "DECIMAL(19,4)",
-        "boolean": "BOOLEAN",
-        "date_time": "TIMESTAMP",
-        "date": "DATE",
-        "time": "TIME",
-        "email": "VARCHAR(255)",
-        "phone": "VARCHAR(50)",
-        "address": "TEXT",
-        "link": "VARCHAR(2048)",
-        "image": "VARCHAR(2048)",
-        "file": "VARCHAR(2048)",
-        "signature": "VARCHAR(2048)",
-        "name": "VARCHAR(255)",
-        "auto_increment": "INTEGER",
-        "rating": "INTEGER",
-        "connection": "VARCHAR(50)",  # Foreign key
-        "user_roles": "TEXT",
-        "concatenation": "TEXT",  # Computed field
-        "equation": "TEXT",  # Computed field
-        "count": "INTEGER",  # Computed field
-        "sum": "DECIMAL",  # Computed field
-        "min": "DECIMAL",  # Computed field
-        "max": "DECIMAL",  # Computed field
-        "average": "DECIMAL",  # Computed field
-        "timer": "INTEGER",
-    }
-    return type_mapping.get(field.type, "TEXT")
+class _FieldTypes(NamedTuple):
+    """One Knack field type in each export's own type names."""
+
+    sql: str  # DBML and YAML
+    json: str
+    mermaid: str
 
 
-def _get_field_json_type(field: KnackField) -> str:
-    """Map Knack field types to JSON Schema types."""
-    type_mapping = {
-        "short_text": "string",
-        "paragraph_text": "string",
-        "rich_text": "string",
-        "multiple_choice": "string",
-        "number": "number",
-        "currency": "number",
-        "boolean": "boolean",
-        "date_time": "string",
-        "date": "string",
-        "time": "string",
-        "email": "string",
-        "phone": "string",
-        "address": "object",
-        "link": "string",
-        "image": "string",
-        "file": "string",
-        "signature": "string",
-        "name": "string",
-        "auto_increment": "integer",
-        "rating": "integer",
-        "connection": "string",
-        "user_roles": "array",
-        "concatenation": "string",
-        "equation": "string",
-        "count": "integer",
-        "sum": "number",
-        "min": "number",
-        "max": "number",
-        "average": "number",
-        "timer": "integer",
-    }
-    return type_mapping.get(field.type, "string")
+_FIELD_TYPES = {
+    "short_text": _FieldTypes("VARCHAR(255)", "string", "string"),
+    "paragraph_text": _FieldTypes("TEXT", "string", "text"),
+    "rich_text": _FieldTypes("TEXT", "string", "text"),
+    "multiple_choice": _FieldTypes("VARCHAR(255)", "string", "string"),
+    "number": _FieldTypes("DECIMAL", "number", "decimal"),
+    "currency": _FieldTypes("DECIMAL(19,4)", "number", "decimal"),
+    "boolean": _FieldTypes("BOOLEAN", "boolean", "boolean"),
+    "date_time": _FieldTypes("TIMESTAMP", "string", "datetime"),
+    "date": _FieldTypes("DATE", "string", "date"),
+    "time": _FieldTypes("TIME", "string", "time"),
+    "email": _FieldTypes("VARCHAR(255)", "string", "string"),
+    "phone": _FieldTypes("VARCHAR(50)", "string", "string"),
+    "address": _FieldTypes("TEXT", "object", "text"),
+    "link": _FieldTypes("VARCHAR(2048)", "string", "string"),
+    "image": _FieldTypes("VARCHAR(2048)", "string", "string"),
+    "file": _FieldTypes("VARCHAR(2048)", "string", "string"),
+    "signature": _FieldTypes("VARCHAR(2048)", "string", "string"),
+    "name": _FieldTypes("VARCHAR(255)", "string", "string"),
+    "auto_increment": _FieldTypes("INTEGER", "integer", "int"),
+    "rating": _FieldTypes("INTEGER", "integer", "int"),
+    "connection": _FieldTypes("VARCHAR(50)", "string", "string"),
+    "user_roles": _FieldTypes("TEXT", "array", "string"),
+    "concatenation": _FieldTypes("TEXT", "string", "string"),
+    "equation": _FieldTypes("TEXT", "string", "string"),
+    "count": _FieldTypes("INTEGER", "integer", "int"),
+    "sum": _FieldTypes("DECIMAL", "number", "decimal"),
+    "min": _FieldTypes("DECIMAL", "number", "decimal"),
+    "max": _FieldTypes("DECIMAL", "number", "decimal"),
+    "average": _FieldTypes("DECIMAL", "number", "decimal"),
+    "timer": _FieldTypes("INTEGER", "integer", "int"),
+}
+_UNKNOWN_FIELD_TYPE = _FieldTypes("TEXT", "string", "string")
+
+
+def _field_types(field: KnackField) -> _FieldTypes:
+    return _FIELD_TYPES.get(field.type, _UNKNOWN_FIELD_TYPE)
 
 
 def find_object_by_identifier(app: Application, identifier: str) -> KnackObject | None:
@@ -166,19 +140,13 @@ def build_subgraph(app: Application, start_object_key: str, depth: int) -> set[s
 
         # Get the current object
         current_obj = objects_by_key.get(current_key)
-        if not current_obj or not current_obj.connections:
+        if not current_obj:
             continue
 
         # Add all connected objects (both inbound and outbound)
-        connected_keys = set()
-
-        if current_obj.connections.outbound:
-            for conn in current_obj.connections.outbound:
-                connected_keys.add(conn.object)
-
-        if current_obj.connections.inbound:
-            for conn in current_obj.connections.inbound:
-                connected_keys.add(conn.object)
+        connected_keys = {
+            conn.object for conn in (*current_obj.outbound, *current_obj.inbound)
+        }
 
         # Add new objects to subgraph and queue
         for key in connected_keys:
@@ -225,7 +193,7 @@ def filter_app_to_subgraph(app: Application, subgraph_keys: set[str]) -> Applica
 def _build_field_json_schema(field: KnackField) -> dict[str, Any]:
     """Build JSON Schema definition for a field."""
     schema: dict[str, Any] = {
-        "type": _get_field_json_type(field),
+        "type": _field_types(field).json,
         "title": field.name,
         "x-knack-type": field.type,
         "x-knack-key": field.key,
@@ -375,7 +343,7 @@ def _dbml_field_line(field: KnackField, obj: KnackObject) -> str:
     if field.unique:
         attributes.append("unique")
 
-    line = f"  {field.key} {_get_field_sql_type(field)}"
+    line = f"  {field.key} {_field_types(field).sql}"
     if attributes:
         line += f" [{', '.join(attributes)}]"
     identifier = ", identifier" if field.key == obj.identifier else ""
@@ -385,8 +353,7 @@ def _dbml_field_line(field: KnackField, obj: KnackObject) -> str:
 def _dbml_columns(obj: KnackObject, detail: str) -> list[str]:
     """The record ID, the fields the detail level keeps, and every outbound
     connection column, which the Refs need at any detail level."""
-    outbound = obj.connections.outbound if obj.connections else []
-    ref_keys = {conn.key for conn in outbound}
+    ref_keys = {conn.key for conn in obj.outbound}
     lines = [_DBML_ID_COLUMN]
     lines += [
         _dbml_field_line(field, obj)
@@ -396,7 +363,7 @@ def _dbml_columns(obj: KnackObject, detail: str) -> list[str]:
     field_keys = {field.key for field in obj.fields}
     lines += [
         f"  {conn.key} VARCHAR(50)  // {_one_line(conn.name)} (connection)"
-        for conn in outbound
+        for conn in obj.outbound
         if conn.key not in field_keys
     ]
     return lines
@@ -430,9 +397,7 @@ def _dbml_table(app: Application, obj: KnackObject, detail: str) -> list[str]:
 def _dbml_refs(app: Application) -> list[str]:
     lines = ["// Relationships"]
     for obj in app.objects:
-        if not obj.connections:
-            continue
-        for conn in obj.connections.outbound:
+        for conn in obj.outbound:
             rel_type = _relationship(conn).dbml
             lines.append(
                 f"Ref: {obj.key}.{conn.key} {rel_type} {conn.object}.id "
@@ -477,7 +442,7 @@ def _yaml_field(field: KnackField) -> dict[str, Any]:
         "key": field.key,
         "name": field.name,
         "type": field.type,
-        "sql_type": _get_field_sql_type(field),
+        "sql_type": _field_types(field).sql,
         "required": field.required,
         "unique": field.unique,
     }
@@ -565,43 +530,6 @@ _RELATIONSHIPS = {
 
 def _relationship(conn: Connection) -> _Relationship:
     return _RELATIONSHIPS[conn.relationship_type()]
-
-
-def _get_mermaid_type(field: KnackField) -> str:
-    """Map Knack field types to Mermaid-friendly type names."""
-    type_mapping = {
-        "short_text": "string",
-        "paragraph_text": "text",
-        "rich_text": "text",
-        "multiple_choice": "string",
-        "number": "decimal",
-        "currency": "decimal",
-        "boolean": "boolean",
-        "date_time": "datetime",
-        "date": "date",
-        "time": "time",
-        "email": "string",
-        "phone": "string",
-        "address": "text",
-        "link": "string",
-        "image": "string",
-        "file": "string",
-        "signature": "string",
-        "name": "string",
-        "auto_increment": "int",
-        "rating": "int",
-        "connection": "string",
-        "user_roles": "string",
-        "concatenation": "string",
-        "equation": "string",
-        "count": "int",
-        "sum": "decimal",
-        "min": "decimal",
-        "max": "decimal",
-        "average": "decimal",
-        "timer": "int",
-    }
-    return type_mapping.get(field.type, "string")
 
 
 def _sanitize_entity_name(name: str) -> str:
@@ -700,13 +628,7 @@ def _strip_html(text: str) -> str:
     # Remove HTML tags
     text = re.sub(r"<[^>]+>", "", text)
 
-    # Decode common HTML entities
-    text = text.replace("&nbsp;", " ")
-    text = text.replace("&amp;", "&")
-    text = text.replace("&lt;", "<")
-    text = text.replace("&gt;", ">")
-    text = text.replace("&quot;", '"')
-    text = text.replace("&#39;", "'")
+    text = html.unescape(text)
 
     # Clean up whitespace
     text = re.sub(r"\s+", " ", text)
@@ -733,9 +655,7 @@ def _mermaid_relationship_lines(
     """One line per outbound connection; a pair of objects can have several."""
     lines = []
     for obj in app.objects:
-        if not obj.connections:
-            continue
-        for conn in obj.connections.outbound:
+        for conn in obj.outbound:
             notation = _relationship(conn).mermaid
             source_name = entity_names[obj.key]
             target_name = entity_names.get(conn.object, conn.object)
@@ -762,20 +682,16 @@ def _mermaid_field_line(field: KnackField, obj: KnackObject) -> str:
         unquoted = description.replace('"', "'")
         comment = f' "{unquoted}"'
 
-    field_type = _get_mermaid_type(field)
+    field_type = _field_types(field).mermaid
     field_name = _sanitize_field_name(field.name)
     return f"        {field_type} {field_name}{constraint}{comment}"
 
 
 def _field_description(field: KnackField) -> str | None:
     """The field's description from its metadata, without HTML, if it has one."""
-    meta = getattr(field, "meta", None)
-    if not meta:
-        return None
-    meta = meta if isinstance(meta, dict) else meta.__dict__
-    if meta.get("description"):
-        return _strip_html(meta["description"])
-    return None
+    meta = (field.model_extra or {}).get("meta")
+    description = meta.get("description") if isinstance(meta, dict) else None
+    return _strip_html(description) if isinstance(description, str) else None
 
 
 def export_to_mermaid(app: Application, detail: str = "standard") -> str:

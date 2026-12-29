@@ -83,10 +83,7 @@ def export_schema(
     This generates a JSON schema document that describes the structure of Knack's
     internal application metadata format - the raw metadata structure that Knack uses
     internally. This is NOT your application's database schema (use export-db-schema
-    for that). Useful for:
-
-    This generates a JSON schema document that describes the structure
-    of Knack application metadata.
+    for that).
 
 
     Useful for:

@@ -72,9 +72,10 @@ def get_cache_dir() -> Path:
     return cache_dir
 
 
-def _cache_glob(app_id: str) -> str:
-    """Return the glob pattern used to locate cache files for an app."""
-    return f"{app_id}_app_metadata_*.json"
+def find_cache_files(app_id: str | None = None) -> list[Path]:
+    """All cache files (optionally for one app), newest first."""
+    pattern = f"{app_id or '*'}_app_metadata_*.json"
+    return sorted(get_cache_dir().glob(pattern), reverse=True)
 
 
 def find_valid_cache(
@@ -98,7 +99,7 @@ def find_valid_cache(
     if max_age is None:
         max_age = timedelta(hours=Settings().knack_cache_ttl_hours)
 
-    cache_files = sorted(get_cache_dir().glob(_cache_glob(app_id)), reverse=True)
+    cache_files = find_cache_files(app_id)
     if not cache_files:
         return None
 

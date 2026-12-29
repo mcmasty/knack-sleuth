@@ -1,7 +1,6 @@
 """Metadata snapshots: download-metadata and diff."""
 
 import json
-from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
@@ -9,7 +8,12 @@ import typer
 from rich.markup import escape
 from rich.panel import Panel
 
-from knack_sleuth.diff import diff_applications, diff_to_markdown
+from knack_sleuth.diff import (
+    DIFF_SECTIONS,
+    diff_applications,
+    diff_to_markdown,
+    format_changes,
+)
 from knack_sleuth.snapshot import dump_snapshot, trim_metadata
 
 from ._common import (
@@ -196,62 +200,29 @@ def download_metadata(
 DIFF_FORMATS = ("rich", "json", "markdown")
 
 
-def _render_changes(entry: dict) -> str:
-    changes = "; ".join(
-        f"{attr}: {c['old']!r} → {c['new']!r}" for attr, c in entry["changes"].items()
-    )
-    return escape(f"{entry['name']} ({entry['key']}) — {changes}")
+def _render_item(section: str, kind: str, e: dict) -> str:
+    """One entry of a diff list as Rich markup."""
+    if kind == "renamed":
+        return escape(f"{e['key']}: {e['old_name']} → {e['new_name']}")
+    name, key = f"[bold cyan]{escape(e['name'])}[/bold cyan]", escape(e["key"])
+    if section == "objects":
+        return f"{name} ({key}) — {e['field_count']} fields"
+    if section == "scenes":
+        return f"{name} ({key}, /{escape(e['slug'])}) — {e['view_count']} views"
+    parent = escape(e["object_name" if section == "fields" else "scene_name"])
+    if kind == "changed":
+        return f"{parent} → " + escape(
+            f"{e['name']} ({e['key']}) — {format_changes(e)}"
+        )
+    return f"{parent} → {name} ({key}, {escape(e['type'])})"
 
 
-def _render_object(e: dict) -> str:
-    return f"[bold cyan]{escape(e['name'])}[/bold cyan] ({escape(e['key'])}) — {e['field_count']} fields"
-
-
-def _render_field(e: dict) -> str:
-    return f"{escape(e['object_name'])} → [bold cyan]{escape(e['name'])}[/bold cyan] ({escape(e['key'])}, {escape(e['type'])})"
-
-
-def _render_scene(e: dict) -> str:
-    return f"[bold cyan]{escape(e['name'])}[/bold cyan] ({escape(e['key'])}, /{escape(e['slug'])}) — {e['view_count']} views"
-
-
-def _render_view(e: dict) -> str:
-    return f"{escape(e['scene_name'])} → [bold cyan]{escape(e['name'])}[/bold cyan] ({escape(e['key'])}, {escape(e['type'])})"
-
-
-def _render_rename(e: dict) -> str:
-    return escape(f"{e['key']}: {e['old_name']} → {e['new_name']}")
-
-
-_ADDED, _REMOVED, _CHANGED = ("+", "green"), ("-", "red"), ("~", "yellow")
-
-# (title, section, kind, renderer, style), in print order
-_DIFF_SECTIONS: list[tuple[str, str, str, Callable[[dict], str], tuple[str, str]]] = [
-    ("Objects Added", "objects", "added", _render_object, _ADDED),
-    ("Objects Removed", "objects", "removed", _render_object, _REMOVED),
-    ("Objects Renamed", "objects", "renamed", _render_rename, _CHANGED),
-    ("Fields Added", "fields", "added", _render_field, _ADDED),
-    ("Fields Removed", "fields", "removed", _render_field, _REMOVED),
-    (
-        "Fields Changed",
-        "fields",
-        "changed",
-        lambda e: f"{escape(e['object_name'])} → {_render_changes(e)}",
-        _CHANGED,
-    ),
-    ("Scenes Added", "scenes", "added", _render_scene, _ADDED),
-    ("Scenes Removed", "scenes", "removed", _render_scene, _REMOVED),
-    ("Scenes Renamed", "scenes", "renamed", _render_rename, _CHANGED),
-    ("Views Added", "views", "added", _render_view, _ADDED),
-    ("Views Removed", "views", "removed", _render_view, _REMOVED),
-    (
-        "Views Changed",
-        "views",
-        "changed",
-        lambda e: f"{escape(e['scene_name'])} → {_render_changes(e)}",
-        _CHANGED,
-    ),
-]
+_DIFF_MARKERS = {
+    "added": "[green]+[/green]",
+    "removed": "[red]-[/red]",
+    "renamed": "[yellow]~[/yellow]",
+    "changed": "[yellow]~[/yellow]",
+}
 
 
 def _print_diff_rich(diff_result: dict, old_file: Path, new_file: Path | None) -> None:
@@ -287,13 +258,15 @@ def _print_diff_rich(diff_result: dict, old_file: Path, new_file: Path | None) -
             f"{escape(summary['old_app_name'])} → {escape(summary['new_app_name'])}"
         )
 
-    for title, section, kind, render, (marker, color) in _DIFF_SECTIONS:
+    for title, section, kind in DIFF_SECTIONS:
         entries = diff_result[section][kind]
         if not entries:
             continue
         console.print(f"\n[bold cyan]{title}:[/bold cyan] {len(entries)}")
         for entry in entries:
-            console.print(f"  [{color}]{marker}[/{color}] {render(entry)}")
+            console.print(
+                f"  {_DIFF_MARKERS[kind]} {_render_item(section, kind, entry)}"
+            )
 
     console.print()
 

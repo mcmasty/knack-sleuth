@@ -256,6 +256,21 @@ class KnackObject(_KnackModel):
 
     model_config = {"extra": "allow"}
 
+    @property
+    def inbound(self) -> list[Connection]:
+        """Connections from other objects to this one; empty when there are none."""
+        return self.connections.inbound if self.connections else []
+
+    @property
+    def outbound(self) -> list[Connection]:
+        """Connections this object's own fields make; empty when there are none."""
+        return self.connections.outbound if self.connections else []
+
+    @property
+    def connection_count(self) -> int:
+        """Inbound plus outbound connections."""
+        return len(self.inbound) + len(self.outbound)
+
 
 # ============================================================================
 # View Models
