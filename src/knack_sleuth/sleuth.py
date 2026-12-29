@@ -1,7 +1,9 @@
 """Core search functionality for finding object and field usages in Knack metadata."""
 
 import re
+from collections import defaultdict
 from collections.abc import Iterator
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Any, Literal, NamedTuple
@@ -109,6 +111,9 @@ class StaleViewRuleReference:
 
 
 FIELD_KEY_PATTERN = re.compile(r"(?<![A-Za-z0-9_])(field_\d+)(?![A-Za-z0-9_])")
+# A whole merge tag, as equations write one: "{field_4}", not "{field_4.field_9}".
+# Any text counts, not only field_N: the lookup is by the app's declared keys.
+_BRACED_KEY = re.compile(r"\{([^{}]+)\}")
 
 
 def _iter_rule_view_keys(
@@ -186,7 +191,7 @@ def _is_typed_view_reference(path: tuple[str, ...]) -> bool:
     return False
 
 
-# Object attributes that _find_field_usages checks directly, or that hold the
+# Object attributes that _typed_field_usages checks directly, or that hold the
 # object's own fields (indexed one field at a time).
 _OBJECT_TYPED_ATTRS = {"key", "fields", "connections", "identifier", "sort"}
 
@@ -336,6 +341,16 @@ def _cohesion(internal: int, total: int) -> str:
     return "low"
 
 
+def _copies(usages: list[Usage]) -> Iterator[Usage]:
+    """Copies that share nothing mutable: an equation can be stored as a list."""
+    for usage in usages:
+        details = {
+            key: deepcopy(value) if isinstance(value, dict | list) else value
+            for key, value in usage.details.items()
+        }
+        yield replace(usage, details=details)
+
+
 class _ReferenceOwner(NamedTuple):
     """Where an indexed field reference lives, for building its Usage."""
 
@@ -371,44 +386,75 @@ class KnackSleuth:
             view.key: scene.key for scene in self.app.scenes for view in scene.views
         }
 
-        # Untyped view containers vary by view type and Knack version. Index
-        # their field references once so orphan checks remain linear in the
-        # metadata size rather than recursively scanning every view per field.
-        self.view_field_references: dict[
-            str, list[tuple[Any, Any, tuple[str, ...]]]
-        ] = {}
-        for scene in self.app.scenes:
-            for view in scene.views:
-                view_data = view.model_dump(mode="python", exclude_none=True)
-                for field_key, path in _iter_field_references(view_data):
-                    if (
-                        field_key not in self.field_to_object
-                        or _is_typed_view_reference(path)
-                    ):
-                        continue
-                    reference = (scene, view, path)
-                    references = self.view_field_references.setdefault(field_key, [])
-                    if reference not in references:
-                        references.append(reference)
+    # The indexes below walk the whole app, and many callers need only one or
+    # none of them, so each is built on first use.
 
-        self.metadata_field_references = self._index_metadata_references()
+    @cached_property
+    def orphaned_view_keys(self) -> set[str]:
+        """Keys of the views that never render.
 
-        # A view left out of its page layout never renders, so a reference
-        # living only there does not keep a field or object alive. Cached
-        # because every usage scan consults it.
-        self.orphaned_view_keys: set[str] = {
-            orphan.view.key for orphan in self.find_orphaned_views()
-        }
+        A view left out of its page layout is never drawn, so a reference
+        living only there does not keep a field or object alive.
+        """
+        return {orphan.view.key for orphan in self.find_orphaned_views()}
 
-    def _index_metadata_references(self) -> dict[str, list[Usage]]:
-        """Index field references that live outside views.
+    @cached_property
+    def view_field_references(
+        self,
+    ) -> dict[str, list[tuple[Scene, View, tuple[str, ...]]]]:
+        """Field references in untyped view metadata, by field key.
+
+        These containers vary by view type and Knack version, so each complete
+        view is walked once.
+        """
+        index: dict[str, list[tuple[Scene, View, tuple[str, ...]]]] = {}
+        seen: set[tuple[str, str, str, tuple[str, ...]]] = set()
+        for scene, view in self._views():
+            view_data = view.model_dump(mode="python", exclude_none=True)
+            for field_key, path in _iter_field_references(view_data):
+                if field_key not in self.field_to_object or _is_typed_view_reference(
+                    path
+                ):
+                    continue
+                reference = (field_key, scene.key, view.key, path)
+                if reference not in seen:
+                    seen.add(reference)
+                    index.setdefault(field_key, []).append((scene, view, path))
+        return index
+
+    @cached_property
+    def metadata_field_references(self) -> dict[str, list[Usage]]:
+        """Field references that live outside views, by field key, once per
+        reported path."""
+        index: dict[str, list[Usage]] = {}
+        seen: set[tuple[str, str, str, str]] = set()
+        for owner, field_key, path in self._metadata_references():
+            # The path as reported: a "criteria.field" key and a "field" nested
+            # in "criteria" read the same, and count once.
+            reference_path = ".".join(path)
+            reference = (field_key, owner.location_type, owner.where, reference_path)
+            if field_key not in self.field_to_object or reference in seen:
+                continue
+            seen.add(reference)
+            index.setdefault(field_key, []).append(
+                Usage(
+                    location_type=owner.location_type,
+                    context=f"Referenced at {reference_path} in {owner.where}",
+                    details={**owner.details, "reference_path": reference_path},
+                )
+            )
+        return index
+
+    def _metadata_references(
+        self,
+    ) -> Iterator[tuple[_ReferenceOwner, str, tuple[str, ...]]]:
+        """Yield ``(owner, field_key, path)`` for references outside views.
 
         Other fields' definitions (formulas, sum/count fields and their
         filters, conditional rules, validation), object tasks and page rules
         all name fields. A field's references to itself don't count, and those
-        the typed checks in _find_field_usages report are skipped.
+        the typed checks in _typed_field_usages report are skipped.
         """
-        index: dict[str, list[Usage]] = {}
         for obj in self.app.objects:
             for field in obj.fields:
                 data = field.model_dump(mode="python", exclude_none=True, by_alias=True)
@@ -426,7 +472,7 @@ class KnackSleuth:
                     if field_key != field.key and not _is_typed_equation_reference(
                         field_key, path, data
                     ):
-                        self._add_reference(index, field_key, path, owner)
+                        yield owner, field_key, path
             data = obj.model_dump(
                 mode="python", exclude_none=True, exclude=_OBJECT_TYPED_ATTRS
             )
@@ -436,7 +482,7 @@ class KnackSleuth:
                 {"object_key": obj.key, "object_name": obj.name},
             )
             for field_key, path in _iter_field_references(data):
-                self._add_reference(index, field_key, path, owner)
+                yield owner, field_key, path
         for scene in self.app.scenes:
             data = scene.model_dump(mode="python", exclude_none=True, exclude={"views"})
             owner = _ReferenceOwner(
@@ -445,28 +491,7 @@ class KnackSleuth:
                 {"scene_key": scene.key, "scene_name": scene.name},
             )
             for field_key, path in _iter_field_references(data):
-                self._add_reference(index, field_key, path, owner)
-        return index
-
-    def _add_reference(
-        self,
-        index: dict[str, list[Usage]],
-        field_key: str,
-        path: tuple[str, ...],
-        owner: _ReferenceOwner,
-    ) -> None:
-        """Record one reference to a known field, once per owner and path."""
-        if field_key not in self.field_to_object:
-            return
-        reference_path = ".".join(path)
-        usage = Usage(
-            location_type=owner.location_type,
-            context=f"Referenced at {reference_path} in {owner.where}",
-            details={**owner.details, "reference_path": reference_path},
-        )
-        usages = index.setdefault(field_key, [])
-        if usage not in usages:
-            usages.append(usage)
+                yield owner, field_key, path
 
     def search_object(self, object_key: str) -> dict[str, list[Usage]]:
         """
@@ -596,17 +621,38 @@ class KnackSleuth:
                 usage.details["orphaned_view"] = view_key in self.orphaned_view_keys
         return usages
 
+    @cached_property
+    def _typed_field_usages(self) -> dict[str, list[Usage]]:
+        """Usages in the places the models describe, by field key.
+
+        Collected for every field in one pass: finding them one field at a
+        time rescans the whole app per field, which is quadratic for
+        find_orphaned_fields. Each source is exhausted before the next, so a
+        field's usages stay grouped by source.
+        """
+        index: defaultdict[str, list[Usage]] = defaultdict(list)
+        for source in (
+            self._connection_field_usages(),
+            self._object_setting_usages(),
+            self._equation_usages(),
+            self._view_column_usages(),
+            self._view_source_usages(),
+            self._form_input_usages(),
+        ):
+            for field_key, usage in source:
+                index[field_key].append(usage)
+        return dict(index)
+
     def _find_field_usages(self, field_key: str) -> list[Usage]:
-        """Find all places where a field is referenced."""
+        """Find all places where a field is referenced.
+
+        Indexed usages are copied, so a caller that edits one can't change
+        the shared index.
+        """
         usages = [
-            *self._connection_field_usages(field_key),
-            *self._object_setting_usages(field_key),
-            *self._equation_usages(field_key),
-            *self._view_column_usages(field_key),
-            *self._view_source_usages(field_key),
-            *self._form_input_usages(field_key),
+            *_copies(self._typed_field_usages.get(field_key, [])),
             *self._view_reference_usages(field_key),
-            *self._metadata_reference_usages(field_key),
+            *_copies(self.metadata_field_references.get(field_key, [])),
         ]
         return self._tag_orphaned_view_usages(usages)
 
@@ -625,14 +671,17 @@ class KnackSleuth:
             **extra,
         }
 
-    def _connection_field_usages(self, field_key: str) -> Iterator[Usage]:
+    # Each source below yields (field key, usage) for every field it names.
+
+    def _connection_field_usages(self) -> Iterator[tuple[str, Usage]]:
         """The field is a connection defined on an object."""
         for obj in self.app.objects:
             if not obj.connections:
                 continue
             for conn in obj.connections.outbound:
-                if conn.key == field_key:
-                    yield Usage(
+                yield (
+                    conn.key,
+                    Usage(
                         location_type="connection_field",
                         context=f"Connection field in {obj.name} ({obj.key})",
                         details={
@@ -641,99 +690,131 @@ class KnackSleuth:
                             "target_object": conn.object,
                             "connection_name": conn.name,
                         },
-                    )
+                    ),
+                )
 
-    def _object_setting_usages(self, field_key: str) -> Iterator[Usage]:
+    def _object_setting_usages(self) -> Iterator[tuple[str, Usage]]:
         """The field sorts an object's records or identifies them."""
         for obj in self.app.objects:
-            if obj.sort and obj.sort.field == field_key:
-                yield Usage(
-                    location_type="object_sort",
-                    context=f"Used as sort field for {obj.name} ({obj.key})",
-                    details={
-                        "object_key": obj.key,
-                        "object_name": obj.name,
-                        "sort_order": obj.sort.order,
-                    },
+            if obj.sort:
+                yield (
+                    obj.sort.field,
+                    Usage(
+                        location_type="object_sort",
+                        context=f"Used as sort field for {obj.name} ({obj.key})",
+                        details={
+                            "object_key": obj.key,
+                            "object_name": obj.name,
+                            "sort_order": obj.sort.order,
+                        },
+                    ),
                 )
-            if obj.identifier == field_key:
-                yield Usage(
-                    location_type="object_identifier",
-                    context=f"Used as identifier field for {obj.name} ({obj.key})",
-                    details={"object_key": obj.key, "object_name": obj.name},
+            if obj.identifier:
+                yield (
+                    obj.identifier,
+                    Usage(
+                        location_type="object_identifier",
+                        context=f"Used as identifier field for {obj.name} ({obj.key})",
+                        details={"object_key": obj.key, "object_name": obj.name},
+                    ),
                 )
 
-    def _equation_usages(self, field_key: str) -> Iterator[Usage]:
+    def _equation_usages(self) -> Iterator[tuple[str, Usage]]:
         """Another field's equation contains a literal ``{field_key}``."""
         for obj in self.app.objects:
             for field in obj.fields:
                 if field.format is None:
                     continue
                 equation = field.format.model_dump().get("equation")
-                if equation and f"{{{field_key}}}" in str(equation):
-                    yield Usage(
-                        location_type="field_equation",
-                        context=f"Referenced in equation for {obj.name}.{field.name} ({field.key})",
-                        details={
-                            "object_key": obj.key,
-                            "object_name": obj.name,
-                            "field_key": field.key,
-                            "field_name": field.name,
-                            "equation": equation,
-                        },
-                    )
-
-    def _view_column_usages(self, field_key: str) -> Iterator[Usage]:
-        """A table view shows the field as a column."""
-        for scene, view in self._views():
-            for col in view.columns:
-                if col.field and col.field.get("key") == field_key:
-                    yield Usage(
-                        location_type="view_column",
-                        context=f"Column in view '{view.name}' ({view.key}) in scene '{scene.name}'",
-                        details=self._view_details(
-                            scene, view, view_type=view.type, column_header=col.header
+                if not equation:
+                    continue
+                # Once per equation, however often it names the field.
+                for field_key in dict.fromkeys(_BRACED_KEY.findall(str(equation))):
+                    yield (
+                        field_key,
+                        Usage(
+                            location_type="field_equation",
+                            context=f"Referenced in equation for {obj.name}.{field.name} ({field.key})",
+                            details={
+                                "object_key": obj.key,
+                                "object_name": obj.name,
+                                "field_key": field.key,
+                                "field_name": field.name,
+                                "equation": equation,
+                            },
                         ),
                     )
 
-    def _view_source_usages(self, field_key: str) -> Iterator[Usage]:
+    def _view_column_usages(self) -> Iterator[tuple[str, Usage]]:
+        """A table view shows the field as a column."""
+        for scene, view in self._views():
+            for col in view.columns:
+                field_key = col.field.get("key") if col.field else None
+                if field_key:
+                    yield (
+                        field_key,
+                        Usage(
+                            location_type="view_column",
+                            context=f"Column in view '{view.name}' ({view.key}) in scene '{scene.name}'",
+                            details=self._view_details(
+                                scene,
+                                view,
+                                view_type=view.type,
+                                column_header=col.header,
+                            ),
+                        ),
+                    )
+
+    def _view_source_usages(self) -> Iterator[tuple[str, Usage]]:
         """A view's data source sorts by the field or connects through it."""
         for scene, view in self._views():
             source = view.source
             if not source:
                 continue
             for sort in source.sort or []:
-                if sort.field == field_key:
-                    yield Usage(
+                yield (
+                    sort.field,
+                    Usage(
                         location_type="view_sort",
                         context=f"Sort field in view '{view.name}' ({view.key})",
                         details=self._view_details(scene, view, sort_order=sort.order),
-                    )
-            if source.parent_source and source.parent_source.connection == field_key:
-                yield Usage(
-                    location_type="view_parent_connection",
-                    context=f"Parent connection in view '{view.name}' ({view.key})",
-                    details=self._view_details(scene, view),
+                    ),
                 )
-            if source.connection_key == field_key:
-                yield Usage(
-                    location_type="view_connection_key",
-                    context=f"Connection key in view '{view.name}' ({view.key})",
-                    details=self._view_details(scene, view),
+            if source.parent_source:
+                yield (
+                    source.parent_source.connection,
+                    Usage(
+                        location_type="view_parent_connection",
+                        context=f"Parent connection in view '{view.name}' ({view.key})",
+                        details=self._view_details(scene, view),
+                    ),
+                )
+            if source.connection_key:
+                yield (
+                    source.connection_key,
+                    Usage(
+                        location_type="view_connection_key",
+                        context=f"Connection key in view '{view.name}' ({view.key})",
+                        details=self._view_details(scene, view),
+                    ),
                 )
 
-    def _form_input_usages(self, field_key: str) -> Iterator[Usage]:
+    def _form_input_usages(self) -> Iterator[tuple[str, Usage]]:
         """A form view's top-level inputs include the field."""
         for scene, view in self._views():
             for input_field in view.inputs:
-                if (
-                    isinstance(input_field, dict)
-                    and input_field.get("key") == field_key
-                ):
-                    yield Usage(
-                        location_type="form_input",
-                        context=f"Input field in form '{view.name}' ({view.key})",
-                        details=self._view_details(scene, view),
+                if not isinstance(input_field, dict):
+                    continue
+                field_key = input_field.get("key")
+                # Inputs are untyped: a key could be anything, even unhashable.
+                if isinstance(field_key, str):
+                    yield (
+                        field_key,
+                        Usage(
+                            location_type="form_input",
+                            context=f"Input field in form '{view.name}' ({view.key})",
+                            details=self._view_details(scene, view),
+                        ),
                     )
 
     def _view_reference_usages(self, field_key: str) -> Iterator[Usage]:
@@ -741,8 +822,8 @@ class KnackSleuth:
 
         Knack stores important field references in containers such as form
         groups, view rules, totals, preset filters, and report calculations.
-        These vary by view type, so _build_indexes walks each complete view
-        rather than maintain an incomplete list of schemas, skipping what the
+        These vary by view type, so view_field_references walks each complete
+        view rather than maintain an incomplete list of schemas, skipping what the
         typed checks above already report.
         """
         for scene, view, path in self.view_field_references.get(field_key, []):
@@ -756,14 +837,6 @@ class KnackSleuth:
                     scene, view, view_type=view.type, reference_path=reference_path
                 ),
             )
-
-    def _metadata_reference_usages(self, field_key: str) -> Iterator[Usage]:
-        """Other fields' definitions, object tasks and page rules name the field.
-
-        Copies, so a caller that edits a Usage can't change the shared index.
-        """
-        for usage in self.metadata_field_references.get(field_key, []):
-            yield replace(usage, details=dict(usage.details))
 
     def get_object_info(self, object_key: str) -> KnackObject | None:
         """Get the object definition."""

@@ -8,6 +8,7 @@ from knack_sleuth.db_schema import (
     export_to_dbml,
     export_to_json_schema,
     export_to_yaml,
+    filter_app_to_subgraph,
 )
 from knack_sleuth.models import KnackAppMetadata
 
@@ -432,3 +433,20 @@ class TestDetailLevels:
                     assert "x-connections" in obj_schema, (
                         f"Connections should be preserved in {detail} detail"
                     )
+
+
+def test_filtering_to_a_subgraph_leaves_the_original_alone(sample_app):
+    before = sample_app.model_dump()
+    connected = next(
+        obj
+        for obj in sample_app.objects
+        if obj.connections and obj.connections.outbound
+    )
+
+    filtered = filter_app_to_subgraph(sample_app, {connected.key})
+
+    assert [obj.key for obj in filtered.objects] == [connected.key]
+    kept = filtered.objects[0].connections
+    assert kept
+    assert all(c.object == connected.key for c in [*kept.inbound, *kept.outbound])
+    assert sample_app.model_dump() == before

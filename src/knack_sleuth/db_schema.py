@@ -7,7 +7,6 @@ a Knack application into various schema formats (JSON Schema, DBML, YAML, Mermai
 import re
 import unicodedata
 from collections import deque
-from copy import deepcopy
 from typing import Any, NamedTuple
 
 import yaml
@@ -198,34 +197,29 @@ def filter_app_to_subgraph(app: Application, subgraph_keys: set[str]) -> Applica
         subgraph_keys: Set of object keys to include in the subgraph
 
     Returns:
-        A new Application instance with only the subgraph objects
+        A new Application with only the subgraph objects. The original is not
+        changed; whatever the filter leaves alone is shared with it.
     """
-    # Filter objects
-    filtered_objects = [obj for obj in app.objects if obj.key in subgraph_keys]
-
-    # Create a copy of the application with filtered objects
-
-    filtered_app = deepcopy(app)
-    filtered_app.objects = filtered_objects
-
-    # Filter connections within each object to only include connections
-    # to other objects in the subgraph
-    for obj in filtered_app.objects:
+    objects = []
+    for obj in app.objects:
+        if obj.key not in subgraph_keys:
+            continue
         if obj.connections:
-            if obj.connections.outbound:
-                obj.connections.outbound = [
-                    conn
-                    for conn in obj.connections.outbound
-                    if conn.object in subgraph_keys
-                ]
-            if obj.connections.inbound:
-                obj.connections.inbound = [
-                    conn
-                    for conn in obj.connections.inbound
-                    if conn.object in subgraph_keys
-                ]
-
-    return filtered_app
+            # Copies: assigning to obj.connections would edit the caller's app.
+            kept = obj.connections.model_copy(
+                update={
+                    "inbound": [
+                        c for c in obj.connections.inbound if c.object in subgraph_keys
+                    ],
+                    "outbound": [
+                        c for c in obj.connections.outbound if c.object in subgraph_keys
+                    ],
+                }
+            )
+            objects.append(obj.model_copy(update={"connections": kept}))
+        else:
+            objects.append(obj)
+    return app.model_copy(update={"objects": objects})
 
 
 def _build_field_json_schema(field: KnackField) -> dict[str, Any]:
