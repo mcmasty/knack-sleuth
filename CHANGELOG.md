@@ -8,12 +8,23 @@
   collected for the whole app in one pass, where each field used to rescan every view and
   object. Results are the same.
 - `KnackSleuth` builds its usage indexes on first use, so `show-rules` no longer pays for
-  indexes it does not read. Change the metadata before the first search, not after.
+  indexes it does not read. Change the metadata before creating a `KnackSleuth`, not
+  after.
+- An unknown `--format` for `impact-analysis` and `app-summary` now lists the valid ones,
+  worded as in the other commands.
+
+### Added
+
+- Library: `KnackObject` gains the properties `inbound`, `outbound` and
+  `connection_count`, which also work for an object with no connections block.
 
 ### Fixed
 
 - Library: `filter_app_to_subgraph` removed connections from the application passed to it.
-  It now leaves the original as it was.
+  It now leaves the original as it was. The result shares what the filter does not touch
+  (scenes, counts, fields) with the original, so copy it before editing those.
+- `export-db-schema --format mermaid` decodes every HTML entity in a field description, not
+  only the six most common, and no longer fails on a field whose `meta` is not an object.
 
 ## 0.14.0
 

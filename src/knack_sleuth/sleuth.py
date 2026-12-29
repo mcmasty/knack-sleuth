@@ -676,9 +676,7 @@ class KnackSleuth:
     def _connection_field_usages(self) -> Iterator[tuple[str, Usage]]:
         """The field is a connection defined on an object."""
         for obj in self.app.objects:
-            if not obj.connections:
-                continue
-            for conn in obj.connections.outbound:
+            for conn in obj.outbound:
                 yield (
                     conn.key,
                     Usage(
@@ -885,9 +883,7 @@ class KnackSleuth:
             if obj.profile_key:
                 continue
 
-            if obj.connections and (
-                obj.connections.inbound or obj.connections.outbound
-            ):
+            if obj.connection_count:
                 continue
 
             used_in_views = any(
@@ -1257,12 +1253,7 @@ class KnackSleuth:
 
         # Calculate connection density
         total_objects = len(self.app.objects)
-        actual_connections = sum(
-            len(obj.connections.inbound) + len(obj.connections.outbound)
-            if obj.connections
-            else 0
-            for obj in self.app.objects
-        )
+        actual_connections = sum(obj.connection_count for obj in self.app.objects)
         possible_connections = total_objects * (total_objects - 1)
         connection_density = (
             actual_connections / possible_connections
@@ -1283,67 +1274,38 @@ class KnackSleuth:
             },
         }
 
-    def _classify_object_roles(self, obj: KnackObject) -> dict[str, Any]:
-        """Classify an object into multiple orthogonal categories.
+    def _primary_role(self, obj: KnackObject) -> str:
+        """An object's role by size and connections: exactly one of
 
-        Returns a dict with boolean flags:
-        - is_user_profile: User/account/auth object (has profile_key)
-        - is_core_entity: Determined dynamically in _analyze_domain_model (set post-hoc)
-        - primary_role: One of 'transactional', 'reference', 'supporting'
-
-        Primary roles are mutually exclusive:
-        - Transactional: medium-high record count with connections
-        - Reference: low record count, used by others (inbound >> outbound)
-        - Supporting: low record count, low connectivity
-
-        Note: is_core_entity is a placeholder here; actual core entity selection
-        happens in _analyze_domain_model based on top N by volume/connectivity.
+        - transactional: medium-high record count with connections
+        - reference: low record count, used by others (inbound > outbound)
+        - supporting: everything else
         """
         record_count = self.app.counts.get(obj.key, 0)
-        inbound = 0
-        outbound = 0
-        if obj.connections:
-            inbound = len(obj.connections.inbound)
-            outbound = len(obj.connections.outbound)
-        total_connections = inbound + outbound
-
-        # Check if user profile
-        is_user_profile = bool(obj.profile_key)
-
-        # Classify primary role (mutually exclusive)
-        primary_role = ""
-        if record_count < LARGE_TABLE_RECORDS and inbound > outbound:
-            primary_role = "reference"
-        elif record_count >= LARGE_TABLE_RECORDS and total_connections > 0:
-            primary_role = "transactional"
-        else:
-            primary_role = "supporting"
-
-        return {
-            "is_user_profile": is_user_profile,
-            "is_core_entity": False,  # Set post-hoc in _analyze_domain_model
-            "primary_role": primary_role,
-        }
+        if record_count < LARGE_TABLE_RECORDS and len(obj.inbound) > len(obj.outbound):
+            return "reference"
+        if record_count >= LARGE_TABLE_RECORDS and obj.connection_count > 0:
+            return "transactional"
+        return "supporting"
 
     def _calculate_centrality(self, obj: KnackObject) -> float:
         """Calculate how central/important an object is (0-1 scale)."""
         if not obj.connections:
             return 0.0
 
-        connection_count = len(obj.connections.inbound) + len(obj.connections.outbound)
         max_connections = len(self.app.objects) - 1
 
         # Factor in both connections and usage
         connection_score = (
-            connection_count / max_connections if max_connections > 0 else 0
+            obj.connection_count / max_connections if max_connections > 0 else 0
         )
 
         # Count how many views use this object
-        view_usage = 0
-        for scene in self.app.scenes:
-            for view in scene.views:
-                if view.source and view.source.object == obj.key:
-                    view_usage += 1
+        view_usage = sum(
+            1
+            for _, view in self._views()
+            if view.source and view.source.object == obj.key
+        )
 
         max_views = sum(len(scene.views) for scene in self.app.scenes)
         view_score = view_usage / max_views if max_views > 0 else 0
@@ -1356,14 +1318,13 @@ class KnackSleuth:
     def _analyze_domain_model(self) -> DomainModel:
         """Analyze domain model and classify objects into orthogonal categories.
 
-        Core entity selection: Top N objects by record count OR connectivity.
-        - Maximum: 20% of total objects, capped at 10
-        - Minimum: Top 2 (highest volume) + Top 2 (most connected), deduplicated
-        - Always exclude user profiles from this calculation
+        Core entities are the top N by importance score, which weighs record
+        count and connectivity (see _score_importance and _core_entity_keys).
+        User profiles are never ranked.
 
         Returns:
             - user_profiles: Objects that represent user/auth entities
-            - core_entities: Top N most important by volume or connectivity
+            - core_entities: Top N by importance score
             - transactional_entities: Medium-high records with connections (primary role)
             - reference_data: Low record count, used by many (primary role)
             - supporting_entities: Low record count, low connectivity (primary role)
@@ -1371,12 +1332,11 @@ class KnackSleuth:
         user_profiles: list[EntitySummary] = []
         ranked_pool = []  # everyone else, ranked for core status
         for obj in self.app.objects:
-            roles = self._classify_object_roles(obj)
-            summary = self._object_summary(obj, roles)
-            if roles["is_user_profile"]:
+            summary = self._object_summary(obj)
+            if obj.profile_key:
                 user_profiles.append(summary)
                 continue
-            if roles["primary_role"] == "reference":
+            if summary["primary_role"] == "reference":
                 summary["used_by"] = self._objects_connecting_to(obj.key)
             ranked_pool.append(summary)
 
@@ -1396,8 +1356,7 @@ class KnackSleuth:
                 summary["is_core_entity"] = True
                 core_entities.append(summary)
             else:
-                role = summary["primary_role"]
-                by_role[role if role in by_role else "supporting"].append(summary)
+                by_role[summary["primary_role"]].append(summary)
 
         core_entities.sort(key=lambda x: x.get("importance_score", 0), reverse=True)
 
@@ -1419,16 +1378,11 @@ class KnackSleuth:
             ),
         }
 
-    def _object_summary(self, obj: KnackObject, roles: dict[str, Any]) -> EntitySummary:
+    def _object_summary(self, obj: KnackObject) -> EntitySummary:
         """The per-object entry the domain model lists."""
         field_types: dict[str, int] = {}
         for field in obj.fields:
             field_types[field.type] = field_types.get(field.type, 0) + 1
-        total_connections = (
-            len(obj.connections.inbound) + len(obj.connections.outbound)
-            if obj.connections
-            else 0
-        )
         return {
             "object_key": obj.key,
             "name": obj.name,
@@ -1436,9 +1390,9 @@ class KnackSleuth:
             "field_count": len(obj.fields),
             "centrality_score": self._calculate_centrality(obj),
             "field_types": field_types,
-            "total_connections": total_connections,
+            "total_connections": obj.connection_count,
             "is_core_entity": False,
-            "primary_role": roles["primary_role"],
+            "primary_role": self._primary_role(obj),
         }
 
     def _objects_connecting_to(self, object_key: str) -> list[str]:
@@ -1446,8 +1400,7 @@ class KnackSleuth:
         return [
             other.key
             for other in self.app.objects
-            if other.connections
-            for conn in other.connections.outbound
+            for conn in other.outbound
             if conn.object == object_key
         ]
 
@@ -1456,47 +1409,37 @@ class KnackSleuth:
         # Build connection graph
         edges: list[ConnectionEdge] = []
         for obj in self.app.objects:
-            if obj.connections:
-                for conn in obj.connections.outbound:
-                    edges.append(
-                        {
-                            "from": obj.key,
-                            "from_name": obj.name,
-                            "to": conn.object,
-                            "to_name": (
-                                self.objects_by_key[conn.object].name
-                                if conn.object in self.objects_by_key
-                                else "Unknown"
-                            ),
-                            "via": conn.key,
-                            "connection_name": conn.name,
-                            # From the connecting object's side: many Events
-                            # to one Client is has=one, belongs_to=many.
-                            "type": f"{conn.belongs_to}_to_{conn.has}",
-                        }
-                    )
+            for conn in obj.outbound:
+                target = self.objects_by_key.get(conn.object)
+                edges.append(
+                    {
+                        "from": obj.key,
+                        "from_name": obj.name,
+                        "to": conn.object,
+                        "to_name": target.name if target else "Unknown",
+                        "via": conn.key,
+                        "connection_name": conn.name,
+                        # From the connecting object's side: many Events
+                        # to one Client is has=one, belongs_to=many.
+                        "type": f"{conn.belongs_to}_to_{conn.has}",
+                    }
+                )
 
         # Calculate hub objects (high connection count)
-        hub_objects: list[HubObject] = []
-        for obj in self.app.objects:
-            if obj.connections:
-                inbound = len(obj.connections.inbound)
-                outbound = len(obj.connections.outbound)
-                total = inbound + outbound
-
-                if total >= HUB_MIN_CONNECTIONS:
-                    hub_objects.append(
-                        {
-                            "object": obj.name,
-                            "object_key": obj.key,
-                            "inbound_connections": inbound,
-                            "outbound_connections": outbound,
-                            "total_connections": total,
-                            "interpretation": self._interpret_hub_role(
-                                inbound, outbound
-                            ),
-                        }
-                    )
+        hub_objects: list[HubObject] = [
+            {
+                "object": obj.name,
+                "object_key": obj.key,
+                "inbound_connections": len(obj.inbound),
+                "outbound_connections": len(obj.outbound),
+                "total_connections": obj.connection_count,
+                "interpretation": self._interpret_hub_role(
+                    len(obj.inbound), len(obj.outbound)
+                ),
+            }
+            for obj in self.app.objects
+            if obj.connection_count >= HUB_MIN_CONNECTIONS
+        ]
 
         hub_objects.sort(key=lambda x: x["total_connections"], reverse=True)
 
@@ -1515,14 +1458,11 @@ class KnackSleuth:
 
     def _interpret_hub_role(self, inbound: int, outbound: int) -> str:
         """Interpret what kind of hub an object is based on connection patterns."""
-        total = inbound + outbound
-        if total == 0:
-            return "Isolated"
         if inbound > outbound * 2:
             return "Central dependency - many objects depend on this"
         if outbound > inbound * 2:
             return "Aggregator - depends on many objects"
-        if total >= CORE_HUB_MIN_CONNECTIONS:
+        if inbound + outbound >= CORE_HUB_MIN_CONNECTIONS:
             return "Core hub - high bidirectional connectivity"
         return "Moderately connected"
 
@@ -1546,12 +1486,10 @@ class KnackSleuth:
 
     def _adjacency(self) -> dict[str, set[str]]:
         """Each object's neighbours through inbound or outbound connections."""
-        adjacency: dict[str, set[str]] = {obj.key: set() for obj in self.app.objects}
-        for obj in self.app.objects:
-            if obj.connections:
-                for conn in [*obj.connections.outbound, *obj.connections.inbound]:
-                    adjacency[obj.key].add(conn.object)
-        return adjacency
+        return {
+            obj.key: {conn.object for conn in (*obj.outbound, *obj.inbound)}
+            for obj in self.app.objects
+        }
 
     def _cluster_members(
         self, seed: str, adjacency: dict[str, set[str]], processed: set[str]
@@ -1773,14 +1711,10 @@ class KnackSleuth:
         high_fanout: list[NamedObject] = []
 
         for obj in model.app.objects:
-            if obj.connections:
-                inbound = len(obj.connections.inbound)
-                outbound = len(obj.connections.outbound)
-
-                if inbound >= BOTTLENECK_MIN_INBOUND:
-                    bottlenecks.append({"object": obj.name, "object_key": obj.key})
-                if outbound >= HIGH_FANOUT_MIN_OUTBOUND:
-                    high_fanout.append({"object": obj.name, "object_key": obj.key})
+            if len(obj.inbound) >= BOTTLENECK_MIN_INBOUND:
+                bottlenecks.append({"object": obj.name, "object_key": obj.key})
+            if len(obj.outbound) >= HIGH_FANOUT_MIN_OUTBOUND:
+                high_fanout.append({"object": obj.name, "object_key": obj.key})
 
         return {
             "orphaned_fields": orphaned_fields,
@@ -1816,41 +1750,31 @@ class KnackSleuth:
         # Identify tight coupling
         tight_coupling: list[CouplingPair] = []
         for obj in self.app.objects:
-            if obj.connections:
-                for conn in obj.connections.outbound:
-                    target = self.objects_by_key.get(conn.object)
-                    if target:
-                        # Check if they have many shared connections
-                        obj_connections = {c.object for c in obj.connections.outbound}
-                        # The old inline filter ran after the iterable was
-                        # built, so a target without connections crashed.
-                        target_connections = (
-                            {c.object for c in target.connections.outbound}
-                            if target.connections
-                            else set()
-                        )
-                        shared = obj_connections & target_connections
-
-                        if len(shared) >= TIGHT_COUPLING_MIN_SHARED:
-                            tight_coupling.append(
-                                {
-                                    "obj1": obj.name,
-                                    "obj1_key": obj.key,
-                                    "connection_field": conn.name,  # Field name that creates the coupling
-                                    "obj2": target.name,
-                                    "obj2_key": target.key,
-                                    "shared_connections_count": len(shared),
-                                    "coupling": "high",
-                                }
-                            )
+            obj_connections = {conn.object for conn in obj.outbound}
+            for conn in obj.outbound:
+                target = self.objects_by_key.get(conn.object)
+                if not target:
+                    continue
+                # Check if they have many shared connections
+                shared = obj_connections & {c.object for c in target.outbound}
+                if len(shared) >= TIGHT_COUPLING_MIN_SHARED:
+                    tight_coupling.append(
+                        {
+                            "obj1": obj.name,
+                            "obj1_key": obj.key,
+                            "connection_field": conn.name,  # Field name that creates the coupling
+                            "obj2": target.name,
+                            "obj2_key": target.key,
+                            "shared_connections_count": len(shared),
+                            "coupling": "high",
+                        }
+                    )
 
         # Determine architectural style
         hub_count = sum(
             1
             for obj in self.app.objects
-            if obj.connections
-            and (len(obj.connections.inbound) + len(obj.connections.outbound))
-            >= CORE_HUB_MIN_CONNECTIONS
+            if obj.connection_count >= CORE_HUB_MIN_CONNECTIONS
         )
 
         if hub_count > 0 and modularity_score < HUB_AND_SPOKE_MAX_MODULARITY:

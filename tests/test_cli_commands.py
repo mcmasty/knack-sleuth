@@ -280,7 +280,7 @@ class TestImpactAnalysis:
             cli, ["impact-analysis", "object_12", "missing.json", "--format", "csv"]
         )
         assert result.exit_code == 1
-        assert "Unknown format 'csv'" in result.stderr
+        assert "Invalid format 'csv'" in result.stderr
 
     def test_writes_output_file(self, tmp_path):
         out = tmp_path / "impact.json"

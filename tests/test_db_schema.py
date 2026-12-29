@@ -7,10 +7,11 @@ from knack_sleuth.db_schema import (
     export_database_schema,
     export_to_dbml,
     export_to_json_schema,
+    export_to_mermaid,
     export_to_yaml,
     filter_app_to_subgraph,
 )
-from knack_sleuth.models import KnackAppMetadata
+from knack_sleuth.models import KnackAppMetadata, KnackField, KnackObject
 
 
 @pytest.fixture
@@ -450,3 +451,30 @@ def test_filtering_to_a_subgraph_leaves_the_original_alone(sample_app):
     assert kept
     assert all(c.object == connected.key for c in [*kept.inbound, *kept.outbound])
     assert sample_app.model_dump() == before
+
+
+@pytest.mark.parametrize(
+    ("meta", "comment"),
+    [
+        ({"description": "<b>Caf&eacute;</b>&nbsp;&amp; bar"}, ' "Café & bar"'),
+        ({"description": None}, ""),
+        ("not an object", ""),
+    ],
+)
+def test_mermaid_field_description(sample_app, meta, comment):
+    field = KnackField(key="field_1", name="Place", type="short_text", meta=meta)
+    sample_app.objects = [KnackObject(key="object_1", name="Things", fields=[field])]
+
+    assert f"        string place{comment}\n" in export_to_mermaid(sample_app)
+
+
+def test_connection_properties(sample_app):
+    bare = KnackObject(key="object_1", name="Things")
+    assert (bare.inbound, bare.outbound, bare.connection_count) == ([], [], 0)
+
+    for obj in sample_app.objects:
+        assert obj.connections
+        assert obj.inbound == obj.connections.inbound
+        assert obj.outbound == obj.connections.outbound
+        assert obj.connection_count == len(obj.inbound) + len(obj.outbound)
+        assert "connection_count" not in obj.model_dump()

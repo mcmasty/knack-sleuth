@@ -103,8 +103,7 @@ def validate_choice(value: str, valid: Iterable[str], label: str = "format") -> 
 
 def validate_output_format(output_format: str) -> None:
     """Exit with an error unless the format is rich or json."""
-    if output_format not in ("rich", "json"):
-        fail(f"Invalid format '{output_format}'. Use rich or json.")
+    validate_choice(output_format, ("rich", "json"))
 
 
 # --- Metadata loading ---------------------------------------------------------

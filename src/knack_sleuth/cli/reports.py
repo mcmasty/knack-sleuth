@@ -27,6 +27,7 @@ from ._common import (
     load_app_metadata,
     print_suggestions,
     scene_url,
+    validate_choice,
 )
 from ._markdown import app_summary_markdown, impact_markdown
 from ._options import (
@@ -39,11 +40,6 @@ from ._options import (
 )
 
 REPORT_FORMATS = ("json", "yaml", "markdown")
-
-
-def _validate_report_format(output_format: str) -> None:
-    if output_format not in REPORT_FORMATS:
-        fail(f"Unknown format '{output_format}'")
 
 
 def _render(
@@ -151,7 +147,7 @@ def impact_analysis(
 
         knack-sleuth impact-analysis "Organization" my_app.json --format markdown
     """
-    _validate_report_format(output_format)
+    validate_choice(output_format, REPORT_FORMATS)
     app_export = load_app_metadata(file_path, app_id, refresh)
     target_key, target_type = _resolve_target(app_export.application, target_identifier)
 
@@ -233,7 +229,7 @@ def app_summary(
 
         knack-sleuth app-summary --app-id YOUR_APP_ID --output summary.json
     """
-    _validate_report_format(output_format)
+    validate_choice(output_format, REPORT_FORMATS)
     app_export = load_app_metadata(file_path, app_id, refresh)
 
     with console.status("[cyan]Analyzing application architecture..."):

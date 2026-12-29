@@ -40,10 +40,13 @@ from ._options import (
 # --- list-objects -------------------------------------------------------------
 
 
+def _instability(ca: int, ce: int) -> float | None:
+    """Ce / (Ca + Ce), or None for an object with no connections."""
+    return round(ce / (ca + ce), 2) if ca + ce else None
+
+
 def _object_entry(obj: KnackObject, counts: dict[str, int]) -> dict[str, Any]:
-    ca = len(obj.connections.inbound) if obj.connections else 0
-    ce = len(obj.connections.outbound) if obj.connections else 0
-    total = ca + ce
+    ca, ce = len(obj.inbound), len(obj.outbound)
     return {
         "key": obj.key,
         "name": obj.name,
@@ -51,8 +54,8 @@ def _object_entry(obj: KnackObject, counts: dict[str, int]) -> dict[str, Any]:
         "fields": len(obj.fields),
         "ca": ca,
         "ce": ce,
-        "total_connections": total,
-        "instability": round(ce / total, 2) if total else None,
+        "total_connections": ca + ce,
+        "instability": _instability(ca, ce),
     }
 
 
@@ -64,14 +67,7 @@ def _connection_count(objects: list[KnackObject]) -> int:
     field key, so adding Ca to Ce counts it twice. Counting keys rather than
     one side also keeps a connection that only one object records.
     """
-    return len(
-        {
-            conn.key
-            for obj in objects
-            if obj.connections
-            for conn in (*obj.connections.inbound, *obj.connections.outbound)
-        }
-    )
+    return len({conn.key for obj in objects for conn in (*obj.inbound, *obj.outbound)})
 
 
 def _print_objects_table(app_name: str, entries: list[dict], totals: dict) -> None:
@@ -491,8 +487,7 @@ def show_coupling(
     objects_by_key = {obj.key: obj for obj in view.objects}
     target = objects_by_key[target.key]
 
-    inbound = (target.connections.inbound if target.connections else None) or []
-    outbound = (target.connections.outbound if target.connections else None) or []
+    inbound, outbound = target.inbound, target.outbound
     ca, ce = len(inbound), len(outbound)
 
     if output_format == "json":
@@ -500,7 +495,7 @@ def show_coupling(
             "object": {"key": target.key, "name": target.name},
             "ca": ca,
             "ce": ce,
-            "instability": round(ce / (ca + ce), 2) if (ca + ce) else None,
+            "instability": _instability(ca, ce),
             "system_connections_excluded": excluded,
             "inbound": [
                 _connection_payload(c, objects_by_key, inbound=True) for c in inbound

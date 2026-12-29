@@ -542,7 +542,7 @@ class TestPrimaryRole:
             and len(o.connections.inbound) > len(o.connections.outbound)
         )
         sleuth.app.counts[obj.key] = records
-        assert sleuth._classify_object_roles(obj)["primary_role"] == expected
+        assert sleuth._primary_role(obj) == expected
 
 
 class TestDomainModelBuckets:

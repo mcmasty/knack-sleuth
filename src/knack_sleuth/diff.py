@@ -13,13 +13,15 @@ Noise rules:
 Record counts are data, not structure, and are deliberately excluded.
 """
 
+from collections.abc import Callable
 from typing import Any
 
-from knack_sleuth.models import Application, KnackField
+from knack_sleuth.models import Application, KnackField, KnackObject, Scene, View
 
 # Field attributes compared for change detection (beyond the relationship,
 # which is handled separately for connection fields).
 _FIELD_ATTRS = ("name", "type", "required", "unique")
+_VIEW_ATTRS = ("name", "type")
 
 
 def _sort_key(key: str) -> tuple[str, int]:
@@ -36,106 +38,115 @@ def _relationship_repr(field: KnackField) -> dict[str, str] | None:
     return {"object": rel.object, "has": rel.has, "belongs_to": rel.belongs_to}
 
 
-def _diff_fields(old_obj, new_obj) -> tuple[list[dict], list[dict], list[dict]]:
-    """Diff the fields of one object present in both snapshots."""
-    old_fields = {f.key: f for f in old_obj.fields}
-    new_fields = {f.key: f for f in new_obj.fields}
+def _match(old: list, new: list) -> tuple[list, list, list[tuple[Any, Any]]]:
+    """(added, removed, kept) entities matched by key, each in key order.
 
-    added = [
-        {
-            "object_key": new_obj.key,
-            "object_name": new_obj.name,
-            "key": key,
-            "name": new_fields[key].name,
-            "type": new_fields[key].type,
+    ``kept`` pairs the old and new version of an entity in both snapshots.
+    """
+    old_by_key = {entity.key: entity for entity in old}
+    new_by_key = {entity.key: entity for entity in new}
+    return (
+        [new_by_key[k] for k in sorted(new_by_key.keys() - old_by_key, key=_sort_key)],
+        [old_by_key[k] for k in sorted(old_by_key.keys() - new_by_key, key=_sort_key)],
+        [
+            (old_by_key[k], new_by_key[k])
+            for k in sorted(old_by_key.keys() & new_by_key, key=_sort_key)
+        ],
+    )
+
+
+def _attr_changes(old: Any, new: Any, attrs: tuple[str, ...]) -> dict[str, Any]:
+    return {
+        attr: {"old": getattr(old, attr), "new": getattr(new, attr)}
+        for attr in attrs
+        if getattr(old, attr) != getattr(new, attr)
+    }
+
+
+def _field_changes(old: KnackField, new: KnackField) -> dict[str, Any]:
+    changes = _attr_changes(old, new, _FIELD_ATTRS)
+    old_rel, new_rel = _relationship_repr(old), _relationship_repr(new)
+    if old_rel != new_rel:
+        changes["relationship"] = {"old": old_rel, "new": new_rel}
+    return changes
+
+
+def _view_changes(old: View, new: View) -> dict[str, Any]:
+    return _attr_changes(old, new, _VIEW_ATTRS)
+
+
+def _object_entry(obj: KnackObject) -> dict[str, Any]:
+    return {"key": obj.key, "name": obj.name, "field_count": len(obj.fields)}
+
+
+def _scene_entry(scene: Scene) -> dict[str, Any]:
+    return {
+        "key": scene.key,
+        "name": scene.name,
+        "slug": scene.slug,
+        "view_count": len(scene.views),
+    }
+
+
+def _diff_parents(
+    old: list, new: list, describe: Callable[[Any], dict[str, Any]]
+) -> tuple[dict[str, list[dict]], list[tuple[Any, Any]]]:
+    """The added/removed/renamed section for objects or scenes, and the
+    (old, new) pairs in both snapshots."""
+    added, removed, kept = _match(old, new)
+    section = {
+        "added": [describe(entity) for entity in added],
+        "removed": [describe(entity) for entity in removed],
+        "renamed": [
+            {"key": o.key, "old_name": o.name, "new_name": n.name}
+            for o, n in kept
+            if o.name != n.name
+        ],
+    }
+    return section, kept
+
+
+def _diff_children(
+    parents: list[tuple[Any, Any]],
+    prefix: str,
+    children: str,
+    compare: Callable[[Any, Any], dict[str, Any]],
+) -> dict[str, list[dict]]:
+    """The added/removed/changed section for fields or views.
+
+    Only for parents in both snapshots (noise rule). ``prefix`` names the
+    parent in each entry ("object" or "scene"); ``children`` is the parent's
+    attribute that lists them.
+    """
+
+    def entry(parent: Any, child: Any) -> dict[str, Any]:
+        return {
+            f"{prefix}_key": parent.key,
+            f"{prefix}_name": parent.name,
+            "key": child.key,
+            "name": child.name,
         }
-        for key in sorted(set(new_fields) - set(old_fields), key=_sort_key)
-    ]
-    removed = [
-        {
-            "object_key": old_obj.key,
-            "object_name": old_obj.name,
-            "key": key,
-            "name": old_fields[key].name,
-            "type": old_fields[key].type,
-        }
-        for key in sorted(set(old_fields) - set(new_fields), key=_sort_key)
-    ]
 
-    changed = []
-    for key in sorted(set(old_fields) & set(new_fields), key=_sort_key):
-        old_f, new_f = old_fields[key], new_fields[key]
-        changes: dict[str, dict[str, Any]] = {}
-
-        for attr in _FIELD_ATTRS:
-            old_val, new_val = getattr(old_f, attr), getattr(new_f, attr)
-            if old_val != new_val:
-                changes[attr] = {"old": old_val, "new": new_val}
-
-        old_rel, new_rel = _relationship_repr(old_f), _relationship_repr(new_f)
-        if old_rel != new_rel:
-            changes["relationship"] = {"old": old_rel, "new": new_rel}
-
-        if changes:
-            changed.append(
-                {
-                    "object_key": new_obj.key,
-                    "object_name": new_obj.name,
-                    "key": key,
-                    "name": new_f.name,
-                    "changes": changes,
-                }
-            )
-
-    return added, removed, changed
+    section: dict[str, list[dict]] = {"added": [], "removed": [], "changed": []}
+    for old, new in parents:
+        added, removed, kept = _match(getattr(old, children), getattr(new, children))
+        section["added"] += [{**entry(new, c), "type": c.type} for c in added]
+        section["removed"] += [{**entry(old, c), "type": c.type} for c in removed]
+        section["changed"] += [
+            {**entry(new, new_child), "changes": changes}
+            for old_child, new_child in kept
+            if (changes := compare(old_child, new_child))
+        ]
+    return section
 
 
-def _diff_views(old_scene, new_scene) -> tuple[list[dict], list[dict], list[dict]]:
-    """Diff the views of one scene present in both snapshots."""
-    old_views = {v.key: v for v in old_scene.views}
-    new_views = {v.key: v for v in new_scene.views}
-
-    added = [
-        {
-            "scene_key": new_scene.key,
-            "scene_name": new_scene.name,
-            "key": key,
-            "name": new_views[key].name,
-            "type": new_views[key].type,
-        }
-        for key in sorted(set(new_views) - set(old_views), key=_sort_key)
-    ]
-    removed = [
-        {
-            "scene_key": old_scene.key,
-            "scene_name": old_scene.name,
-            "key": key,
-            "name": old_views[key].name,
-            "type": old_views[key].type,
-        }
-        for key in sorted(set(old_views) - set(new_views), key=_sort_key)
-    ]
-
-    changed = []
-    for key in sorted(set(old_views) & set(new_views), key=_sort_key):
-        old_v, new_v = old_views[key], new_views[key]
-        changes: dict[str, dict[str, Any]] = {}
-        for attr in ("name", "type"):
-            old_val, new_val = getattr(old_v, attr), getattr(new_v, attr)
-            if old_val != new_val:
-                changes[attr] = {"old": old_val, "new": new_val}
-        if changes:
-            changed.append(
-                {
-                    "scene_key": new_scene.key,
-                    "scene_name": new_scene.name,
-                    "key": key,
-                    "name": new_v.name,
-                    "changes": changes,
-                }
-            )
-
-    return added, removed, changed
+def _counts(app: Application) -> dict[str, int]:
+    return {
+        "objects": len(app.objects),
+        "fields": sum(len(obj.fields) for obj in app.objects),
+        "scenes": len(app.scenes),
+        "views": sum(len(scene.views) for scene in app.scenes),
+    }
 
 
 def diff_applications(old: Application, new: Application) -> dict[str, Any]:
@@ -145,136 +156,60 @@ def diff_applications(old: Application, new: Application) -> dict[str, Any]:
     and ``views`` sections (each with added/removed/renamed-or-changed lists),
     a ``summary`` section, and a top-level ``has_changes`` flag.
     """
-    old_objects = {obj.key: obj for obj in old.objects}
-    new_objects = {obj.key: obj for obj in new.objects}
-
-    objects_added = [
-        {
-            "key": key,
-            "name": new_objects[key].name,
-            "field_count": len(new_objects[key].fields),
-        }
-        for key in sorted(set(new_objects) - set(old_objects), key=_sort_key)
-    ]
-    objects_removed = [
-        {
-            "key": key,
-            "name": old_objects[key].name,
-            "field_count": len(old_objects[key].fields),
-        }
-        for key in sorted(set(old_objects) - set(new_objects), key=_sort_key)
-    ]
-    objects_renamed = [
-        {
-            "key": key,
-            "old_name": old_objects[key].name,
-            "new_name": new_objects[key].name,
-        }
-        for key in sorted(set(old_objects) & set(new_objects), key=_sort_key)
-        if old_objects[key].name != new_objects[key].name
-    ]
-
-    # Field diffs only for objects present in both snapshots (noise rule)
-    fields_added: list[dict] = []
-    fields_removed: list[dict] = []
-    fields_changed: list[dict] = []
-    for key in sorted(set(old_objects) & set(new_objects), key=_sort_key):
-        added, removed, changed = _diff_fields(old_objects[key], new_objects[key])
-        fields_added.extend(added)
-        fields_removed.extend(removed)
-        fields_changed.extend(changed)
-
-    old_scenes = {scene.key: scene for scene in old.scenes}
-    new_scenes = {scene.key: scene for scene in new.scenes}
-
-    scenes_added = [
-        {
-            "key": key,
-            "name": new_scenes[key].name,
-            "slug": new_scenes[key].slug,
-            "view_count": len(new_scenes[key].views),
-        }
-        for key in sorted(set(new_scenes) - set(old_scenes), key=_sort_key)
-    ]
-    scenes_removed = [
-        {
-            "key": key,
-            "name": old_scenes[key].name,
-            "slug": old_scenes[key].slug,
-            "view_count": len(old_scenes[key].views),
-        }
-        for key in sorted(set(old_scenes) - set(new_scenes), key=_sort_key)
-    ]
-    scenes_renamed = [
-        {
-            "key": key,
-            "old_name": old_scenes[key].name,
-            "new_name": new_scenes[key].name,
-        }
-        for key in sorted(set(old_scenes) & set(new_scenes), key=_sort_key)
-        if old_scenes[key].name != new_scenes[key].name
-    ]
-
-    # View diffs only for scenes present in both snapshots (noise rule)
-    views_added: list[dict] = []
-    views_removed: list[dict] = []
-    views_changed: list[dict] = []
-    for key in sorted(set(old_scenes) & set(new_scenes), key=_sort_key):
-        added, removed, changed = _diff_views(old_scenes[key], new_scenes[key])
-        views_added.extend(added)
-        views_removed.extend(removed)
-        views_changed.extend(changed)
-
-    result: dict[str, Any] = {
+    objects, kept_objects = _diff_parents(old.objects, new.objects, _object_entry)
+    scenes, kept_scenes = _diff_parents(old.scenes, new.scenes, _scene_entry)
+    sections = {
+        "objects": objects,
+        "fields": _diff_children(kept_objects, "object", "fields", _field_changes),
+        "scenes": scenes,
+        "views": _diff_children(kept_scenes, "scene", "views", _view_changes),
+    }
+    return {
         "summary": {
             "old_app_name": old.name,
             "new_app_name": new.name,
-            "old_counts": {
-                "objects": len(old.objects),
-                "fields": sum(len(o.fields) for o in old.objects),
-                "scenes": len(old.scenes),
-                "views": sum(len(s.views) for s in old.scenes),
-            },
-            "new_counts": {
-                "objects": len(new.objects),
-                "fields": sum(len(o.fields) for o in new.objects),
-                "scenes": len(new.scenes),
-                "views": sum(len(s.views) for s in new.scenes),
-            },
+            "old_counts": _counts(old),
+            "new_counts": _counts(new),
         },
-        "objects": {
-            "added": objects_added,
-            "removed": objects_removed,
-            "renamed": objects_renamed,
-        },
-        "fields": {
-            "added": fields_added,
-            "removed": fields_removed,
-            "changed": fields_changed,
-        },
-        "scenes": {
-            "added": scenes_added,
-            "removed": scenes_removed,
-            "renamed": scenes_renamed,
-        },
-        "views": {
-            "added": views_added,
-            "removed": views_removed,
-            "changed": views_changed,
-        },
+        **sections,
+        "has_changes": any(
+            entries for section in sections.values() for entries in section.values()
+        ),
     }
 
-    result["has_changes"] = any(
-        entries
-        for section in ("objects", "fields", "scenes", "views")
-        for entries in result[section].values()
+
+# (title, section, kind) of every list in a diff, in the order reports print them.
+DIFF_SECTIONS = tuple(
+    (f"{section} {kind}".title(), section, kind)
+    for section, last in (
+        ("objects", "renamed"),
+        ("fields", "changed"),
+        ("scenes", "renamed"),
+        ("views", "changed"),
     )
-    return result
+    for kind in ("added", "removed", last)
+)
 
 
-def _format_change(attr: str, change: dict[str, Any]) -> str:
-    """Render one attribute change as 'attr: old -> new'."""
-    return f"{attr}: {change['old']!r} → {change['new']!r}"
+def format_changes(entry: dict[str, Any]) -> str:
+    """A changed field or view's changes, as 'attr: old → new; ...'."""
+    return "; ".join(
+        f"{attr}: {change['old']!r} → {change['new']!r}"
+        for attr, change in entry["changes"].items()
+    )
+
+
+def _markdown_item(section: str, kind: str, e: dict[str, Any]) -> str:
+    if kind == "renamed":
+        return f"`{e['key']}`: {e['old_name']} → {e['new_name']}"
+    if section == "objects":
+        return f"**{e['name']}** (`{e['key']}`) — {e['field_count']} fields"
+    if section == "scenes":
+        return f"**{e['name']}** (`{e['key']}`, /{e['slug']}) — {e['view_count']} views"
+    parent = e["object_name" if section == "fields" else "scene_name"]
+    if kind == "changed":
+        return f"{parent} → **{e['name']}** (`{e['key']}`): {format_changes(e)}"
+    return f"{parent} → **{e['name']}** (`{e['key']}`, {e['type']})"
 
 
 def diff_to_markdown(diff: dict[str, Any]) -> str:
@@ -307,76 +242,11 @@ def diff_to_markdown(diff: dict[str, Any]) -> str:
         )
         lines.append("")
 
-    def section(title: str, entries: list[dict], render) -> None:
-        if not entries:
-            return
-        lines.append(f"## {title} ({len(entries)})")
-        lines.append("")
-        for entry in entries:
-            lines.append(f"- {render(entry)}")
-        lines.append("")
-
-    section(
-        "Objects Added",
-        diff["objects"]["added"],
-        lambda e: f"**{e['name']}** (`{e['key']}`) — {e['field_count']} fields",
-    )
-    section(
-        "Objects Removed",
-        diff["objects"]["removed"],
-        lambda e: f"**{e['name']}** (`{e['key']}`) — {e['field_count']} fields",
-    )
-    section(
-        "Objects Renamed",
-        diff["objects"]["renamed"],
-        lambda e: f"`{e['key']}`: {e['old_name']} → {e['new_name']}",
-    )
-    section(
-        "Fields Added",
-        diff["fields"]["added"],
-        lambda e: f"{e['object_name']} → **{e['name']}** (`{e['key']}`, {e['type']})",
-    )
-    section(
-        "Fields Removed",
-        diff["fields"]["removed"],
-        lambda e: f"{e['object_name']} → **{e['name']}** (`{e['key']}`, {e['type']})",
-    )
-    section(
-        "Fields Changed",
-        diff["fields"]["changed"],
-        lambda e: f"{e['object_name']} → **{e['name']}** (`{e['key']}`): "
-        + "; ".join(_format_change(a, c) for a, c in e["changes"].items()),
-    )
-    section(
-        "Scenes Added",
-        diff["scenes"]["added"],
-        lambda e: f"**{e['name']}** (`{e['key']}`, /{e['slug']}) — {e['view_count']} views",
-    )
-    section(
-        "Scenes Removed",
-        diff["scenes"]["removed"],
-        lambda e: f"**{e['name']}** (`{e['key']}`, /{e['slug']}) — {e['view_count']} views",
-    )
-    section(
-        "Scenes Renamed",
-        diff["scenes"]["renamed"],
-        lambda e: f"`{e['key']}`: {e['old_name']} → {e['new_name']}",
-    )
-    section(
-        "Views Added",
-        diff["views"]["added"],
-        lambda e: f"{e['scene_name']} → **{e['name']}** (`{e['key']}`, {e['type']})",
-    )
-    section(
-        "Views Removed",
-        diff["views"]["removed"],
-        lambda e: f"{e['scene_name']} → **{e['name']}** (`{e['key']}`, {e['type']})",
-    )
-    section(
-        "Views Changed",
-        diff["views"]["changed"],
-        lambda e: f"{e['scene_name']} → **{e['name']}** (`{e['key']}`): "
-        + "; ".join(_format_change(a, c) for a, c in e["changes"].items()),
-    )
+    for title, section, kind in DIFF_SECTIONS:
+        entries = diff[section][kind]
+        if entries:
+            lines += [f"## {title} ({len(entries)})", ""]
+            lines += [f"- {_markdown_item(section, kind, entry)}" for entry in entries]
+            lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
