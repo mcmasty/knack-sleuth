@@ -202,3 +202,62 @@ def test_views_no_page_shows_are_listed_but_not_scored():
         after["risk_assessment"]["impact_score"]
         == before["risk_assessment"]["impact_score"] - 1
     )
+
+
+def test_finding_orphans_scans_the_app_once(monkeypatch):
+    """One scan per field made find_orphaned_fields quadratic."""
+    sleuth = KnackSleuth(KnackAppMetadata(application=copy.deepcopy(APP)))
+    scans = 0
+    scan = sleuth._view_column_usages
+
+    def counted():
+        nonlocal scans
+        scans += 1
+        return scan()
+
+    monkeypatch.setattr(sleuth, "_view_column_usages", counted)
+
+    assert len(sleuth.field_to_object) > 1
+    sleuth.find_orphaned_fields()
+
+    assert scans == 1
+
+
+def test_editing_a_usage_does_not_change_the_next_search():
+    sleuth = KnackSleuth(KnackAppMetadata(application=copy.deepcopy(APP)))
+    expected = copy.deepcopy(sleuth.search_field("field_1"))
+    assert expected
+
+    for usage in sleuth.search_field("field_1"):
+        usage.details.clear()
+
+    assert sleuth.search_field("field_1") == expected
+
+
+def test_orphaned_view_keys_builds_no_usage_index():
+    """collect_rules reads only this, so it must not pay for the rest."""
+    sleuth = KnackSleuth(KnackAppMetadata(application=copy.deepcopy(APP)))
+
+    _ = sleuth.orphaned_view_keys
+
+    assert not {
+        "_typed_field_usages",
+        "view_field_references",
+        "metadata_field_references",
+    } & set(vars(sleuth))
+
+
+def test_a_repeated_view_reference_is_reported_once():
+    app = copy.deepcopy(APP)
+    app["scenes"][0]["views"].append(
+        _view("view_99", description="{field_1} and again {field_1}")
+    )
+
+    usages = KnackSleuth(KnackAppMetadata(application=app)).search_field("field_1")
+
+    paths = [
+        usage.details["reference_path"]
+        for usage in usages
+        if usage.details.get("view_key") == "view_99"
+    ]
+    assert paths == ["description"]
