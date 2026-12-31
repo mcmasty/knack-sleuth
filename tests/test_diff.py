@@ -6,6 +6,7 @@ import pytest
 
 from knack_sleuth.diff import diff_applications, diff_to_markdown
 from knack_sleuth.models import KnackAppMetadata
+from knack_sleuth.snapshot import trim_content
 
 
 @pytest.fixture
@@ -194,3 +195,158 @@ class TestMarkdownReport:
     def test_no_changes_report(self, old_app):
         md = diff_to_markdown(diff_applications(old_app, old_app))
         assert "No structural changes" in md
+
+
+def _app(view: dict):
+    fields = [("field_1", "Name"), ("field_2", "Email"), ("field_3", "Phone")]
+    return KnackAppMetadata(
+        application={
+            "id": "app",
+            "name": "App",
+            "slug": "app",
+            "home_scene": {"key": "scene_1", "slug": "page"},
+            "objects": [
+                {
+                    "key": "object_1",
+                    "name": "People",
+                    "fields": [
+                        {"key": key, "name": label, "type": "short_text"}
+                        for key, label in fields
+                    ],
+                }
+            ],
+            "scenes": [
+                {
+                    "key": "scene_1",
+                    "name": "Page",
+                    "slug": "page",
+                    "views": [{"key": "view_1", "name": "View", **view}],
+                }
+            ],
+        }
+    ).application
+
+
+def _column(key: str, **extra) -> dict:
+    return {"type": "field", "field": {"key": key}, "header": key, **extra}
+
+
+def _table(*columns: dict, **extra) -> dict:
+    return {"type": "table", "columns": list(columns), **extra}
+
+
+def _list(*keys: str) -> dict:
+    return _table(*map(_column, keys)) | {"type": "list"}
+
+
+def _details(*keys: str) -> dict:
+    entries = [{"key": key, "name": key} for key in keys]
+    return {"type": "details", "columns": [{"groups": [{"columns": [entries]}]}]}
+
+
+def _form(*keys: str) -> dict:
+    inputs = [{"type": "short_text", "field": {"key": key}} for key in keys]
+    return {"type": "form", "groups": [{"columns": [{"inputs": inputs}]}]}
+
+
+def _emailing(body: str) -> dict:
+    """A table whose first column's action link and whose own rules send email."""
+    rule = {"email": {"message": body, "from_email": "a@example.com"}}
+    return _table(
+        _column("field_1", action_rules=[rule]), rules={"emails": [dict(rule)]}
+    )
+
+
+def _changes(old: dict, new: dict) -> dict:
+    diff = diff_applications(_app(old), _app(new))
+    changed = diff["views"]["changed"]
+    assert diff["has_changes"] is bool(changed)
+    return changed[0]["changes"] if changed else {}
+
+
+class TestViewContents:
+    """Issue #90: a change inside a view was reported as no change."""
+
+    @pytest.mark.parametrize(
+        "view",
+        [lambda *keys: _table(*map(_column, keys)), _list, _details, _form],
+        ids=["table", "list", "details", "form"],
+    )
+    def test_field_added_removed_reordered(self, view):
+        one, two = view("field_1"), view("field_1", "field_2")
+        email = [{"key": "field_2", "name": "Email"}]
+
+        assert _changes(one, two) == {
+            "fields": {
+                "old": ["field_1"],
+                "new": ["field_1", "field_2"],
+                "added": email,
+                "removed": [],
+                "reordered": False,
+            }
+        }
+        assert _changes(two, one)["fields"]["removed"] == email
+        moved = _changes(two, view("field_2", "field_1"))["fields"]
+        assert (moved["added"], moved["removed"]) == ([], [])
+        assert moved["reordered"] is True
+
+    def test_same_field_shown_twice(self):
+        fields = _changes(
+            _table(_column("field_1")), _table(_column("field_1"), _column("field_1"))
+        )["fields"]
+        assert fields["added"] == [{"key": "field_1", "name": "Name"}]
+        assert fields["reordered"] is False
+
+    def test_other_setting_changed(self):
+        old = _table(_column("field_1"), title="Old", description="Same")
+        new = _table(_column("field_1"), title="New", description="Same")
+        assert _changes(old, new) == {
+            "settings": {"old": {"title": "Old"}, "new": {"title": "New"}}
+        }
+
+    def test_column_setting_changed_alongside_an_added_column(self):
+        changes = _changes(
+            _table(_column("field_1")),
+            _table(_column("field_1", align="right"), _column("field_2")),
+        )
+        assert list(changes) == ["fields", "settings"]
+        assert list(changes["settings"]["new"]) == ["columns"]
+
+    def test_link_column_added(self):
+        link = {"type": "link", "header": "Edit", "scene": "edit-person"}
+        changes = _changes(_table(_column("field_1")), _table(_column("field_1"), link))
+        assert list(changes) == ["settings"]
+
+    def test_null_id_and_empty_defaults_are_not_changes(self):
+        old = _table(_column("field_1"), _id="a", rules=None)
+        new = _table(_column("field_1"), _id="b", links=[])
+        assert _changes(old, new) == {}
+
+    def test_field_deleted_from_the_app_is_still_named(self):
+        old = _app(_table(_column("field_1"), _column("field_2")))
+        new = _app(_table(_column("field_1")))
+        new.objects[0].fields.pop(1)
+        (view,) = diff_applications(old, new)["views"]["changed"]
+        assert view["changes"]["fields"]["removed"][0]["name"] == "Email"
+
+    def test_email_body_changed(self):
+        assert list(_changes(_emailing("Hello"), _emailing("Goodbye"))) == ["settings"]
+
+    def test_trimmed_snapshot_against_a_full_one(self):
+        """What trimming removed is not a change; a real edit beside it is."""
+        full = _emailing("Hello")
+        trimmed = trim_content(full)
+        assert trimmed != full
+        assert _changes(trimmed, full) == _changes(full, trimmed) == {}
+
+        full["columns"].append(_column("field_2"))
+        assert list(_changes(trimmed, full)) == ["fields"]
+
+    def test_report_text(self):
+        old = _table(_column("field_1"), _column("field_2"), title="Old")
+        new = _table(_column("field_3"), _column("field_1"), title="New")
+        md = diff_to_markdown(diff_applications(_app(old), _app(new)))
+        assert (
+            "- Page → **View** (`view_1`): fields: +Phone (field_3), "
+            "-Email (field_2); settings: title"
+        ) in md

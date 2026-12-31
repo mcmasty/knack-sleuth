@@ -165,7 +165,7 @@ def _trim_payload(value: Any, key: str = "") -> Any:
     return _only_references(value)
 
 
-def _trim_content(value: Any) -> Any:
+def trim_content(value: Any) -> Any:
     """A deep copy of any part of the metadata, safe to keep.
 
     An email payload is whatever is stored under the key ``email``, which is
@@ -173,7 +173,7 @@ def _trim_content(value: Any) -> Any:
     Outside a payload only addresses change.
     """
     if isinstance(value, list):
-        return [_trim_content(item) for item in value]
+        return [trim_content(item) for item in value]
     if isinstance(value, str):
         return _mask_addresses(value)
     if not isinstance(value, dict):
@@ -181,7 +181,7 @@ def _trim_content(value: Any) -> Any:
     return {
         key: _trim_payload(item, "email")
         if key == "email" and isinstance(item, dict | list)
-        else _trim_content(item)
+        else trim_content(item)
         for key, item in value.items()
     }
 
@@ -290,7 +290,7 @@ def trim_metadata(
 
     return {
         "application": {
-            key: _trim_content(value)
+            key: trim_content(value)
             if key in ("objects", "scenes")
             else copy.deepcopy(value)
             for key, value in trimmed.items()

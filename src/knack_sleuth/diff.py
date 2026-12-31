@@ -11,17 +11,28 @@ Noise rules:
   views, for the same reason.
 
 Record counts are data, not structure, and are deliberately excluded.
+
+A view's contents are compared in two parts: the fields it shows, by key, and
+every other setting, so that no view edit goes unreported. A trimmed snapshot
+(see ``snapshot``) has lost its email bodies and addresses, so against a full
+one that loss is not a change, and an edit to a body cannot be seen.
 """
 
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from knack_sleuth.models import Application, KnackField, KnackObject, Scene, View
+from knack_sleuth.snapshot import trim_content
 
 # Field attributes compared for change detection (beyond the relationship,
 # which is handled separately for connection fields).
 _FIELD_ATTRS = ("name", "type", "required", "unique")
 _VIEW_ATTRS = ("name", "type")
+# View attributes that lay out its columns, details fields or form inputs.
+_LAYOUT_ATTRS = ("columns", "groups", "inputs")
+# Compared separately, or an internal ID rather than a setting.
+_NOT_SETTINGS = {*_VIEW_ATTRS, "key", "_id"}
 
 
 def _sort_key(key: str) -> tuple[str, int]:
@@ -71,8 +82,95 @@ def _field_changes(old: KnackField, new: KnackField) -> dict[str, Any]:
     return changes
 
 
-def _view_changes(old: View, new: View) -> dict[str, Any]:
-    return _attr_changes(old, new, _VIEW_ATTRS)
+def _layout_entries(value: Any) -> Iterator[dict[str, Any]]:
+    """Every column, details field, form input or link in a view's layout.
+
+    Tables list them directly; details views and forms nest them in groups and
+    columns, to a depth that varies by view type.
+    """
+    if isinstance(value, list):
+        for item in value:
+            yield from _layout_entries(item)
+    elif isinstance(value, dict):
+        nested = [value[a] for a in _LAYOUT_ATTRS if isinstance(value.get(a), list)]
+        if nested:
+            yield from _layout_entries(nested)
+        else:
+            yield value
+
+
+def _same(old: Any, new: Any) -> bool:
+    """Equal, or one is the trimmed copy of the other."""
+    return old == new or trim_content(old) == new or old == trim_content(new)
+
+
+def _shown_field(entry: dict[str, Any], field_names: dict[str, str]) -> str | None:
+    """The key of the field a layout entry shows; None for links and the like."""
+    field = entry.get("field")
+    key = field.get("key") if isinstance(field, dict) else entry.get("key")
+    return key if isinstance(key, str) and key in field_names else None
+
+
+def _shown_field_changes(
+    old: list[str], new: list[str], field_names: dict[str, str]
+) -> dict[str, Any]:
+    """How the fields a view shows changed. A field can be shown twice."""
+    if old == new:
+        return {}
+    added, removed = Counter(new) - Counter(old), Counter(old) - Counter(new)
+    return {
+        "old": old,
+        "new": new,
+        "added": [{"key": k, "name": field_names[k]} for k in added.elements()],
+        "removed": [{"key": k, "name": field_names[k]} for k in removed.elements()],
+        "reordered": [k for k in old if k not in removed and k not in added]
+        != [k for k in new if k not in removed and k not in added],
+    }
+
+
+def _view_changes(old: View, new: View, field_names: dict[str, str]) -> dict[str, Any]:
+    """``fields`` holds the changes to the fields shown, ``settings`` the old
+    and new value of every other attribute that differs."""
+    changes = _attr_changes(old, new, _VIEW_ATTRS)
+    old_data = old.model_dump(mode="json", exclude_none=True, exclude=_NOT_SETTINGS)
+    new_data = new.model_dump(mode="json", exclude_none=True, exclude=_NOT_SETTINGS)
+    if old_data == new_data:
+        return changes
+
+    def shown(data: dict[str, Any]) -> list[str]:
+        entries = _layout_entries([data.get(attr) for attr in _LAYOUT_ATTRS])
+        return [key for e in entries if (key := _shown_field(e, field_names))]
+
+    fields = _shown_field_changes(shown(old_data), shown(new_data), field_names)
+    if fields:
+        changes["fields"] = fields
+    moved = {f["key"] for kind in ("added", "removed") for f in fields.get(kind, [])}
+
+    def differs(attr: str) -> bool:
+        old_value, new_value = old_data.get(attr), new_data.get(attr)
+        if _same(old_value, new_value):
+            return False
+        if not fields or attr not in _LAYOUT_ATTRS:
+            return True
+        # The field changes explain some of the difference. Look for more in
+        # what is left: another field's column settings, or a link.
+        old_rest, new_rest = (
+            [e for e in _layout_entries(v) if _shown_field(e, field_names) not in moved]
+            for v in (old_value, new_value)
+        )
+        return any(
+            not any(_same(entry, other) for other in others)
+            for entries, others in ((old_rest, new_rest), (new_rest, old_rest))
+            for entry in entries
+        )
+
+    settings = [a for a in sorted(old_data.keys() | new_data.keys()) if differs(a)]
+    if settings:
+        changes["settings"] = {
+            "old": {a: old_data[a] for a in settings if a in old_data},
+            "new": {a: new_data[a] for a in settings if a in new_data},
+        }
+    return changes
 
 
 def _object_entry(obj: KnackObject) -> dict[str, Any]:
@@ -156,13 +254,21 @@ def diff_applications(old: Application, new: Application) -> dict[str, Any]:
     and ``views`` sections (each with added/removed/renamed-or-changed lists),
     a ``summary`` section, and a top-level ``has_changes`` flag.
     """
+    field_names = {
+        f.key: f.name for app in (old, new) for o in app.objects for f in o.fields
+    }
     objects, kept_objects = _diff_parents(old.objects, new.objects, _object_entry)
     scenes, kept_scenes = _diff_parents(old.scenes, new.scenes, _scene_entry)
     sections = {
         "objects": objects,
         "fields": _diff_children(kept_objects, "object", "fields", _field_changes),
         "scenes": scenes,
-        "views": _diff_children(kept_scenes, "scene", "views", _view_changes),
+        "views": _diff_children(
+            kept_scenes,
+            "scene",
+            "views",
+            lambda old_view, new_view: _view_changes(old_view, new_view, field_names),
+        ),
     }
     return {
         "summary": {
@@ -191,11 +297,22 @@ DIFF_SECTIONS = tuple(
 )
 
 
+def _format_change(attr: str, change: dict[str, Any]) -> str:
+    if attr == "fields":
+        parts = [f"+{f['name']} ({f['key']})" for f in change["added"]]
+        parts += [f"-{f['name']} ({f['key']})" for f in change["removed"]]
+        parts += ["reordered"] if change["reordered"] else []
+        return f"fields: {', '.join(parts)}"
+    if attr == "settings":
+        # Names only: a value can be a whole rule set. The JSON output has them.
+        return f"settings: {', '.join(sorted(change['old'].keys() | change['new']))}"
+    return f"{attr}: {change['old']!r} → {change['new']!r}"
+
+
 def format_changes(entry: dict[str, Any]) -> str:
     """A changed field or view's changes, as 'attr: old → new; ...'."""
     return "; ".join(
-        f"{attr}: {change['old']!r} → {change['new']!r}"
-        for attr, change in entry["changes"].items()
+        _format_change(attr, change) for attr, change in entry["changes"].items()
     )
 
 

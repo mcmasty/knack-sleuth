@@ -477,7 +477,9 @@ Entities are matched by their stable Knack keys, so a rename shows up as a renam
 - **Objects**: added, removed, renamed
 - **Fields**: added, removed, changed (name, type, required, unique, connection relationship)
 - **Scenes**: added, removed, renamed
-- **Views**: added, removed, changed (name, type)
+- **Views**: added, removed, changed (name, type, fields shown, other settings)
+
+A changed view names the columns, details fields or form inputs that were added, removed or reordered. Its other changed settings (`source`, `rules`, `title`...) are listed by name; `--format json` includes their old and new values.
 
 To keep the signal high, fields of an added/removed object (and views of an added/removed scene) aren't repeated in the field/view sections, and record counts are excluded (data, not structure).
 

@@ -19,12 +19,12 @@ snapshot-vs-live). Design decisions from the implementation:
   remove+add)
 - Change set: objects added/removed/renamed; fields added/removed/changed
   (name, type, required, unique, connection relationship); scenes
-  added/removed/renamed; views added/removed/changed (name, type)
+  added/removed/renamed; views added/removed/changed (name, type, fields shown, other settings)
 - Noise rules: fields of added/removed objects (and views of added/removed
   scenes) are not repeated; record counts excluded (data, not structure)
 - Output: rich (default), `--format json`, `--format markdown`; `--exit-code`
   exits 1 on differences (git-diff style, CI-friendly)
-Future extensions: diff object-level rules/tasks, view sources/columns, scene
+Future extensions: diff object-level rules/tasks, field formats, page rules, scene
 security settings — the current attribute set is deliberately conservative.
 
 ### ✅ 3. `find-orphans` command
