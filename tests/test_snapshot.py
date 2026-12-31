@@ -26,6 +26,7 @@ from knack_sleuth.snapshot import (
     OBJECTS_ONLY_FIELD_KEYS,
     OBJECTS_ONLY_FORMAT_DROPS,
     OBJECTS_ONLY_OBJECT_KEYS,
+    is_trimmed,
 )
 
 runner = CliRunner()
@@ -655,3 +656,14 @@ class TestDownloadMetadataTrim:
         assert "Not a Knack metadata export" in result.stderr
         assert "--refresh" in result.stderr
         assert not (tmp_path / "o.json").exists()
+
+
+def test_is_trimmed(any_metadata_dict):
+    """rules_app_meta.json has only the keys a trimmed snapshot has, but still
+    holds email bodies."""
+    trimmed = trim_metadata(any_metadata_dict)
+    assert is_trimmed(KnackAppMetadata(**trimmed).application)
+    has_email_text = trimmed["application"] != any_metadata_dict["application"]
+    assert is_trimmed(KnackAppMetadata(**any_metadata_dict).application) is (
+        not has_email_text
+    )

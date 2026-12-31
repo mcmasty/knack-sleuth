@@ -300,14 +300,20 @@ def trim_metadata(
 
 
 def is_trimmed(app: Application) -> bool:
-    """Whether the metadata holds nothing :func:`trim_metadata` would drop at
-    the application level, as only a trimmed snapshot does."""
-    return (
-        not app.model_extra
-        and not app.design
-        and app.account.keys() <= set(KEPT_ACCOUNT_KEYS)
-        and app.settings.keys() <= set(KEPT_SETTINGS_KEYS)
-    )
+    """Whether :func:`trim_metadata` would find nothing to drop.
+
+    Checks the application's keys, then its pages, so a small hand-made export
+    that still has an email body does not count as trimmed.
+    """
+    if (
+        app.model_extra
+        or app.design
+        or app.account.keys() - set(KEPT_ACCOUNT_KEYS)
+        or app.settings.keys() - set(KEPT_SETTINGS_KEYS)
+    ):
+        return False
+    scenes = [scene.model_dump(mode="json") for scene in app.scenes]
+    return trim_content(scenes) == scenes
 
 
 def dump_snapshot(data: dict[str, Any]) -> str:
