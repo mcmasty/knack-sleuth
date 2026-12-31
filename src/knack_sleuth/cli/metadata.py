@@ -332,7 +332,7 @@ def diff(
     - Views: added, removed, changed (name, type, fields shown, other settings)
 
 
-    For a changed view, the fields added, removed or reordered are named. Its
+    For a changed view, the fields added, removed or moved are named. Its
     other changed settings (source, rules, title...) are listed by name; use
     --format json for their old and new values.
 

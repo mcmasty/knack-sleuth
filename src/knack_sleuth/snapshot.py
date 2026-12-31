@@ -33,6 +33,7 @@ import json
 import re
 from typing import Any
 
+from knack_sleuth.models import Application
 from knack_sleuth.sleuth import FIELD_KEY_PATTERN
 
 # The application keys that describe the app's structure. Everything the
@@ -296,6 +297,17 @@ def trim_metadata(
             for key, value in trimmed.items()
         }
     }
+
+
+def is_trimmed(app: Application) -> bool:
+    """Whether the metadata holds nothing :func:`trim_metadata` would drop at
+    the application level, as only a trimmed snapshot does."""
+    return (
+        not app.model_extra
+        and not app.design
+        and app.account.keys() <= set(KEPT_ACCOUNT_KEYS)
+        and app.settings.keys() <= set(KEPT_SETTINGS_KEYS)
+    )
 
 
 def dump_snapshot(data: dict[str, Any]) -> str:
