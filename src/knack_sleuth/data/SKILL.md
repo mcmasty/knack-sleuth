@@ -7,7 +7,7 @@ agent: knack-dev
 context: fork
 ---
 
-<!-- knack-sleuth-version: 0.15.0 -->
+<!-- knack-sleuth-version: 0.16.0 -->
 
 # Knack App Explorer
 
