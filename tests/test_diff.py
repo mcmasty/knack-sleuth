@@ -6,7 +6,7 @@ import pytest
 
 from knack_sleuth.diff import diff_applications, diff_to_markdown
 from knack_sleuth.models import KnackAppMetadata
-from knack_sleuth.snapshot import trim_content
+from knack_sleuth.snapshot import trim_metadata
 
 
 @pytest.fixture
@@ -204,6 +204,7 @@ def _app(view: dict):
             "id": "app",
             "name": "App",
             "slug": "app",
+            "account": {"slug": "acme", "name": "Not in a trimmed snapshot"},
             "home_scene": {"key": "scene_1", "slug": "page"},
             "objects": [
                 {
@@ -282,20 +283,20 @@ class TestViewContents:
                 "new": ["field_1", "field_2"],
                 "added": email,
                 "removed": [],
-                "reordered": False,
+                "moved": [],
             }
         }
         assert _changes(two, one)["fields"]["removed"] == email
         moved = _changes(two, view("field_2", "field_1"))["fields"]
         assert (moved["added"], moved["removed"]) == ([], [])
-        assert moved["reordered"] is True
+        assert len(moved["moved"]) == 1
 
     def test_same_field_shown_twice(self):
         fields = _changes(
             _table(_column("field_1")), _table(_column("field_1"), _column("field_1"))
         )["fields"]
         assert fields["added"] == [{"key": "field_1", "name": "Name"}]
-        assert fields["reordered"] is False
+        assert fields["moved"] == []
 
     def test_other_setting_changed(self):
         old = _table(_column("field_1"), title="Old", description="Same")
@@ -332,15 +333,76 @@ class TestViewContents:
     def test_email_body_changed(self):
         assert list(_changes(_emailing("Hello"), _emailing("Goodbye"))) == ["settings"]
 
-    def test_trimmed_snapshot_against_a_full_one(self):
-        """What trimming removed is not a change; a real edit beside it is."""
-        full = _emailing("Hello")
-        trimmed = trim_content(full)
-        assert trimmed != full
-        assert _changes(trimmed, full) == _changes(full, trimmed) == {}
+    def test_trimmed_snapshot_against_a_full_one(self, sample_metadata_dict):
+        """What trimming removed is not a change, and is never printed."""
+        full = copy.deepcopy(sample_metadata_dict)
+        view = next(s for s in full["application"]["scenes"] if s["views"])["views"][0]
+        rule = {"message": "SECRET", "from_email": "boss@corp.example", "subject": "A"}
+        view["rules"] = {"emails": [{"email": rule}]}
+        trimmed = KnackAppMetadata(**trim_metadata(full)).application
 
-        full["columns"].append(_column("field_2"))
-        assert list(_changes(trimmed, full)) == ["fields"]
+        def against_trimmed():
+            live = KnackAppMetadata(**full).application
+            return diff_applications(trimmed, live), diff_applications(live, trimmed)
+
+        assert not any(diff["has_changes"] for diff in against_trimmed())
+        rule["subject"] = "B"
+        for diff in against_trimmed():
+            assert list(diff["views"]["changed"][0]["changes"]) == ["settings"]
+            assert "SECRET" not in str(diff)
+            assert "boss@" not in str(diff)
+
+    def test_link_moved_alongside_an_added_field(self):
+        link = {"type": "link", "header": "Edit", "scene": "edit-person"}
+        changes = _changes(
+            _table(_column("field_1"), link),
+            _table(link, _column("field_1"), _column("field_2")),
+        )
+        assert list(changes) == ["fields", "settings"]
+
+    def test_field_moved_to_another_group_alongside_an_added_field(self):
+        def form(*groups):
+            return {"type": "form", "groups": [_form(*g)["groups"][0] for g in groups]}
+
+        old = form(["field_1", "field_2"], ["field_3"])
+        assert list(_changes(old, form(["field_1"], ["field_2"]))) == [
+            "fields",
+            "settings",
+        ]
+        assert list(_changes(old, form(["field_1", "field_2"]))) == ["fields"]
+
+    def test_first_field_in_an_empty_column(self):
+        def details(*columns):
+            return {"type": "details", "columns": [{"groups": [{"columns": columns}]}]}
+
+        one, two = {"key": "field_1"}, {"key": "field_2"}
+        assert list(_changes(details([one], []), details([one], [two]))) == ["fields"]
+
+    def test_repeated_field_added_while_the_first_copy_is_edited(self):
+        changes = _changes(
+            _table(_column("field_1")),
+            _table(_column("field_1", align="right"), _column("field_1")),
+        )
+        assert list(changes) == ["fields", "settings"]
+
+    def test_repeated_field_added_and_moved(self):
+        fields = _changes(
+            _table(_column("field_1"), _column("field_2")),
+            _table(_column("field_2"), _column("field_1"), _column("field_1")),
+        )["fields"]
+        assert [f["key"] for f in fields["added"]] == ["field_1"]
+        assert len(fields["moved"]) == 1
+
+    def test_report_names_the_field_that_moved(self):
+        old, new = (
+            _app(_table(*map(_column, keys)))
+            for keys in (
+                ("field_1", "field_2", "field_3"),
+                ("field_3", "field_1", "field_2"),
+            )
+        )
+        md = diff_to_markdown(diff_applications(old, new))
+        assert md.rstrip().endswith("fields: moved Phone (field_3)")
 
     def test_report_text(self):
         old = _table(_column("field_1"), _column("field_2"), title="Old")

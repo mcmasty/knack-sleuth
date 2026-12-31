@@ -33,6 +33,7 @@ import json
 import re
 from typing import Any
 
+from knack_sleuth.models import Application
 from knack_sleuth.sleuth import FIELD_KEY_PATTERN
 
 # The application keys that describe the app's structure. Everything the
@@ -296,6 +297,23 @@ def trim_metadata(
             for key, value in trimmed.items()
         }
     }
+
+
+def is_trimmed(app: Application) -> bool:
+    """Whether :func:`trim_metadata` would find nothing to drop.
+
+    Checks the application's keys, then its pages, so a small hand-made export
+    that still has an email body does not count as trimmed.
+    """
+    if (
+        app.model_extra
+        or app.design
+        or app.account.keys() - set(KEPT_ACCOUNT_KEYS)
+        or app.settings.keys() - set(KEPT_SETTINGS_KEYS)
+    ):
+        return False
+    scenes = [scene.model_dump(mode="json") for scene in app.scenes]
+    return trim_content(scenes) == scenes
 
 
 def dump_snapshot(data: dict[str, Any]) -> str:
