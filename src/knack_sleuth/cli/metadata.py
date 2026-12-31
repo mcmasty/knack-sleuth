@@ -329,7 +329,12 @@ def diff(
 
     - Scenes: added, removed, renamed
 
-    - Views: added, removed, changed (name, type)
+    - Views: added, removed, changed (name, type, fields shown, other settings)
+
+
+    For a changed view, the fields added, removed or reordered are named. Its
+    other changed settings (source, rules, title...) are listed by name; use
+    --format json for their old and new values.
 
 
     Noise rules: fields of an added/removed object (and views of an

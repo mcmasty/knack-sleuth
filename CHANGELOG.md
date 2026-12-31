@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `diff` reports changes inside a view (#90). It names the columns, details fields and form
+  inputs added, removed or reordered, and lists the other settings that changed, such as
+  `source` or `rules`. It used to compare only a view's name and type, and said nothing
+  changed. `--exit-code` now exits 1 for these changes too. What `--trim` removes from a
+  snapshot is not reported when you compare it with a full one.
+
 ## 0.15.0
 
 ### Changed
